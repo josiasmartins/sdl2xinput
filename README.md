@@ -16,8 +16,8 @@ Grab `SDL2XInput.exe` from [Releases](../../releases). No Python required.
 
 ## Usage
 
-Each detected controller has its own card with a switch. Turn on the ones you want to convert, or use
-**Start all**. Options (dead zone, A/B and X/Y swap, Y-axis inversion, hide original) apply to all controllers.
+Each detected controller has its own card with its own **Connect / Disconnect** button, so you choose
+exactly which controllers to convert. Options (dead zone, A/B and X/Y swap, Y-axis inversion, hide original) apply to all controllers.
 Controllers plugged in or unplugged while the app is running are detected automatically.
 
 ## Running from source
