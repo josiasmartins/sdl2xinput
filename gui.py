@@ -307,12 +307,8 @@ class App(ctk.CTk):
         self.say("HidHide instalado. É preciso reiniciar o Windows para ele começar a funcionar.")
         if messagebox.askyesno(
                 "HidHide instalado",
-                "O HidHide foi instalado com sucesso.
-
-Para ele começar a ocultar o controle original é preciso "
-                "REINICIAR o Windows. A sua opção fica salva e passa a valer depois do reinício.
-
-"
+                "O HidHide foi instalado com sucesso.\n\nPara ele começar a ocultar o controle original é preciso "
+                "REINICIAR o Windows. A sua opção fica salva e passa a valer depois do reinício.\n\n"
                 "Reiniciar agora? (o PC reinicia em 30 segundos; salve seu trabalho. Para cancelar: shutdown /a)"):
             import subprocess
             subprocess.run(["shutdown", "/r", "/t", "30", "/c", "SDL2XInput: reiniciando para ativar o HidHide"],
