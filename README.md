@@ -1,32 +1,48 @@
-﻿# SDL2XInput
+# SDL2XInput
 
-Converte controles lidos via SDL2 (DirectInput / genéricos / PS4 / PS5 / Switch Pro) em um
-**Xbox 360 virtual (XInput)** no Windows, usando o driver ViGEmBus. Interface moderna em tema escuro.
+Converts controllers read through SDL2 (DirectInput, generic, PS4, PS5, Switch Pro, ...) into
+**virtual Xbox 360 (XInput) controllers** on Windows, using the ViGEmBus driver.
+Modern dark UI, **multiple controllers at the same time** (each one gets its own virtual Xbox 360 pad).
 
-## Baixar
-Pegue o `SDL2XInput.exe` em [Releases](../../releases). Não precisa de Python.
+## Download
 
-- Se o **ViGEmBus** não estiver instalado, o programa oferece instalar sozinho.
-- A opção **Ocultar o controle original** usa o [HidHide](https://github.com/nefarius/HidHide). Se faltar, o programa
-  oferece baixar o instalador oficial (assinatura verificada) e instalar. Pode ser preciso reiniciar o Windows.
-  O controle volta a aparecer ao parar a conversão.
+Grab `SDL2XInput.exe` from [Releases](../../releases). No Python required.
 
-## Rodando pelo código
+- If **ViGEmBus** is not installed, the app offers to install it for you.
+- **Hide the original controller** uses [HidHide](https://github.com/nefarius/HidHide), so games only see the
+  virtual Xbox 360 pad and not a duplicate. If HidHide is missing, the app offers to download the official
+  installer (signature verified) and install it. Windows may ask for a reboot.
+  The original controller reappears as soon as you stop the conversion.
+
+## Usage
+
+Each detected controller has its own card with a switch. Turn on the ones you want to convert, or use
+**Start all**. Options (dead zone, A/B and X/Y swap, Y-axis inversion, hide original) apply to all controllers.
+Controllers plugged in or unplugged while the app is running are detected automatically.
+
+## Running from source
+
 ```powershell
 pip install -r requirements.txt
-python sdl2xinput.py                         # interface gráfica
-python sdl2xinput.py --cli --index 0         # terminal (menor latência)
-python sdl2xinput.py --cli --hide-original --swap-ab --deadzone 0.1
+python sdl2xinput.py                              # graphical interface
+python sdl2xinput.py --cli --index 0              # terminal mode (lowest latency)
+python sdl2xinput.py --cli --index 0 2            # several controllers
+python sdl2xinput.py --cli --all --hide-original  # every controller, hide the originals
 ```
-Opções: `--index`, `--deadzone`, `--swap-ab`, `--invert-ly`, `--invert-ry`, `--hide-original`.
 
-## Gerar os executáveis
+CLI options: `--index N [N ...]`, `--all`, `--deadzone`, `--swap-ab`, `--invert-ly`, `--invert-ry`, `--hide-original`.
+
+## Building the executables
+
 ```powershell
 python make_icon.py
 pyinstaller --onefile --windowed --name SDL2XInput --collect-all vgamepad --collect-all customtkinter --icon assets\icon.ico --add-data "assets;assets" sdl2xinput.py
+pyinstaller --onefile --console  --name SDL2XInput-cli --collect-all vgamepad --collect-all customtkinter --icon assets\icon.ico --add-data "assets;assets" sdl2xinput.py
 ```
 
-## Notas
-- Controles reconhecidos pelo SDL usam o mapeamento automático; os demais usam um layout genérico
-  (botões 0-9, primeiro hat como D-pad, eixos 0-5).
-- Usa timer de 1 ms do Windows e polling de ~1 kHz.
+## Notes
+
+- Controllers known to SDL use automatic mapping; others fall back to a generic layout
+  (buttons 0-9, first hat as D-pad, axes 0-5).
+- Uses the 1 ms Windows timer and ~1 kHz polling for low latency.
+- The executables are unsigned, so Windows SmartScreen may warn on first run.
