@@ -1,4 +1,4 @@
-﻿"""Interface gráfica moderna (customtkinter) do SDL2XInput."""
+"""Interface gráfica moderna (customtkinter) do SDL2XInput, com suporte a vários controles."""
 import os
 import sys
 import time
@@ -15,27 +15,121 @@ BG, CARD, CARD2 = "#0e1015", "#171a21", "#20242d"
 ACCENT, ACCENT_H = "#22c55e", "#16a34a"
 TEXT, MUTED, DANGER = "#e8eaef", "#8b93a1", "#ef4444"
 
+BTN_NAMES = [("A", "XUSB_GAMEPAD_A"), ("B", "XUSB_GAMEPAD_B"), ("X", "XUSB_GAMEPAD_X"), ("Y", "XUSB_GAMEPAD_Y"),
+             ("LB", "XUSB_GAMEPAD_LEFT_SHOULDER"), ("RB", "XUSB_GAMEPAD_RIGHT_SHOULDER"),
+             ("LS", "XUSB_GAMEPAD_LEFT_THUMB"), ("RS", "XUSB_GAMEPAD_RIGHT_THUMB"),
+             ("Back", "XUSB_GAMEPAD_BACK"), ("Start", "XUSB_GAMEPAD_START"), ("Guide", "XUSB_GAMEPAD_GUIDE"),
+             ("↑", "XUSB_GAMEPAD_DPAD_UP"), ("↓", "XUSB_GAMEPAD_DPAD_DOWN"),
+             ("←", "XUSB_GAMEPAD_DPAD_LEFT"), ("→", "XUSB_GAMEPAD_DPAD_RIGHT")]
+
 
 def resource(rel):
     base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
     return os.path.join(base, rel)
 
 
+def device_keys(devs):
+    """Chave estável por controle: (vid, pid, nome, n-ésima ocorrência). Os índices SDL mudam ao plugar/desplugar."""
+    seen, out = {}, []
+    for d in devs:
+        base = (d[3], d[4], d[2])
+        n = seen.get(base, 0)
+        seen[base] = n + 1
+        out.append((base + (n,), d))
+    return out
+
+
 class StickView(tk.Canvas):
-    def __init__(self, master, label, size=104):
-        super().__init__(master, width=size, height=size, bg=CARD2, highlightthickness=0)
+    def __init__(self, master, label, size=76, bg=CARD):
+        super().__init__(master, width=size, height=size, bg=bg, highlightthickness=0)
         self.size = size
         c = size / 2
-        self.create_oval(4, 4, size - 4, size - 4, outline="#343a47", width=2)
-        self.create_line(c, 10, c, size - 10, fill="#2b303b")
-        self.create_line(10, c, size - 10, c, fill="#2b303b")
-        self.dot = self.create_oval(c - 9, c - 9, c + 9, c + 9, fill=ACCENT, outline="")
-        self.create_text(c, size - 2, text=label, fill=MUTED, font=("Segoe UI", 8), anchor="s")
+        self.create_oval(3, 3, size - 3, size - 3, outline="#343a47", width=2)
+        self.create_line(c, 8, c, size - 8, fill="#2b303b")
+        self.create_line(8, c, size - 8, c, fill="#2b303b")
+        self.dot = self.create_oval(c - 7, c - 7, c + 7, c + 7, fill=ACCENT, outline="")
+        self.create_text(c, size - 1, text=label, fill=MUTED, font=("Segoe UI", 7), anchor="s")
 
     def set(self, x, y):  # x,y em int16; y positivo = cima
-        c, r = self.size / 2, self.size / 2 - 16
+        c, r = self.size / 2, self.size / 2 - 12
         px, py = c + x / 32767 * r, c - y / 32767 * r
-        self.coords(self.dot, px - 9, py - 9, px + 9, py + 9)
+        self.coords(self.dot, px - 7, py - 7, px + 7, py + 7)
+
+
+class DeviceCard(ctk.CTkFrame):
+    """Um controle de entrada: liga/desliga a conversão e mostra o estado ao vivo."""
+
+    def __init__(self, master, app, key, dev):
+        super().__init__(master, fg_color=CARD2, corner_radius=12)
+        self.app, self.key, self.dev = app, key, dev
+        self.conv, self.hidden = None, []
+        self._last_btn = None
+
+        top = ctk.CTkFrame(self, fg_color="transparent")
+        top.pack(fill="x", padx=14, pady=(10, 2))
+        t = ctk.CTkFrame(top, fg_color="transparent")
+        t.pack(side="left", fill="x", expand=True)
+        ctk.CTkLabel(t, text=dev[2], text_color=TEXT, anchor="w",
+                     font=ctk.CTkFont("Segoe UI", 13, "bold")).pack(anchor="w")
+        self.sub = ctk.CTkLabel(t, text=self._sub(), text_color=MUTED, anchor="w",
+                                font=ctk.CTkFont("Segoe UI", 11))
+        self.sub.pack(anchor="w")
+        self.switch = ctk.CTkSwitch(top, text="", width=46, progress_color=ACCENT, command=self._on_switch)
+        self.switch.pack(side="right")
+
+        live = ctk.CTkFrame(self, fg_color="transparent")
+        live.pack(fill="x", padx=14, pady=(4, 10))
+        self.ls = StickView(live, "L", bg=CARD2)
+        self.ls.pack(side="left")
+        mid = ctk.CTkFrame(live, fg_color="transparent")
+        mid.pack(side="left", fill="x", expand=True, padx=10)
+        self.lt = self._bar(mid, "LT")
+        self.rt = self._bar(mid, "RT")
+        self.btn_lbl = ctk.CTkLabel(mid, text="—", text_color=MUTED, anchor="w", wraplength=150,
+                                    font=ctk.CTkFont("Segoe UI", 11, "bold"))
+        self.btn_lbl.pack(anchor="w", pady=(4, 0))
+        self.rs = StickView(live, "R", bg=CARD2)
+        self.rs.pack(side="right")
+
+    def _sub(self):
+        return "Entrada " + self.dev[1].split("[")[-1].rstrip("]") + (" · convertendo → Xbox 360 virtual" if self.conv else "")
+
+    def _bar(self, master, label):
+        f = ctk.CTkFrame(master, fg_color="transparent")
+        f.pack(fill="x", pady=3)
+        ctk.CTkLabel(f, text=label, text_color=MUTED, width=24, font=ctk.CTkFont("Segoe UI", 10, "bold")).pack(side="left")
+        bar = ctk.CTkProgressBar(f, height=8, progress_color=ACCENT, fg_color=BG)
+        bar.set(0)
+        bar.pack(side="left", fill="x", expand=True, padx=(4, 0))
+        return bar
+
+    def _on_switch(self):
+        if self.switch.get():
+            if not self.app.start_card(self):
+                self.switch.deselect()
+        else:
+            self.app.stop_card(self)
+
+    def refresh_state(self):
+        self.sub.configure(text=self._sub())
+        (self.switch.select if self.conv else self.switch.deselect)()
+        if not self.conv:
+            self.ls.set(0, 0); self.rs.set(0, 0)
+            self.lt.set(0); self.rt.set(0)
+            self.btn_lbl.configure(text="—", text_color=MUTED)
+            self._last_btn = None
+
+    def update_live(self, s):
+        self.ls.set(s["lx"], s["ly"])
+        self.rs.set(s["rx"], s["ry"])
+        self.lt.set(s["lt"] / 255)
+        self.rt.set(s["rt"] / 255)
+        B = self.conv.B
+        active = {int(b) for b in s["buttons"]}
+        names = " ".join(n for n, attr in BTN_NAMES if int(getattr(B, attr)) in active)
+        if names != self._last_btn:
+            self._last_btn = names
+            self.btn_lbl.configure(text=names or "—", text_color=ACCENT if names else MUTED)
 
 
 class App(ctk.CTk):
@@ -43,42 +137,36 @@ class App(ctk.CTk):
         super().__init__(fg_color=BG)
         ctk.set_appearance_mode("dark")
         self.title("SDL2XInput")
-        self.geometry("540x760")
-        self.minsize(520, 740)
+        self.geometry("560x780")
+        self.minsize(540, 700)
         try:
             self.after(200, lambda: self.iconbitmap(resource("assets/icon.ico")))
         except Exception:
             pass
-
-        self.conv = Converter(vg)
-        self.devices, self.running, self.hidden = [], False, []
+        self.vg = vg
+        self.cards = []
+        self.hide_refs = {}
+        self.looping = False
         self._last_ui = 0.0
-        self._chip_state = {}
+        self._sig = None
 
         self._header()
-        self._device_card()
-        self._live_card()
+        self._devices_card()
         self._options_card()
 
-        self.btn = ctk.CTkButton(self, text="Iniciar conversão", height=48, corner_radius=12,
-                                 fg_color=ACCENT, hover_color=ACCENT_H, text_color="#04150a",
-                                 font=ctk.CTkFont("Segoe UI", 15, "bold"), command=self.toggle)
-        self.btn.pack(fill="x", padx=20, pady=(6, 8))
+        self.all_btn = ctk.CTkButton(self, text="Iniciar todos", height=46, corner_radius=12,
+                                     fg_color=ACCENT, hover_color=ACCENT_H, text_color="#04150a",
+                                     font=ctk.CTkFont("Segoe UI", 15, "bold"), command=self.toggle_all)
+        self.all_btn.pack(fill="x", padx=20, pady=(6, 6))
         self.status = ctk.CTkLabel(self, text="", text_color=MUTED, font=ctk.CTkFont("Segoe UI", 12),
-                                   wraplength=480, justify="center")
-        self.status.pack(pady=(0, 12))
+                                   wraplength=500, justify="center")
+        self.status.pack(pady=(0, 10))
 
         self.protocol("WM_DELETE_WINDOW", self.on_close)
-        self.refresh()
+        self.rebuild()
+        self.after(2000, self.watch)
 
     # ---------------- layout ----------------
-    def _card(self, title):
-        f = ctk.CTkFrame(self, fg_color=CARD, corner_radius=14)
-        f.pack(fill="x", padx=20, pady=6)
-        ctk.CTkLabel(f, text=title.upper(), text_color=MUTED,
-                     font=ctk.CTkFont("Segoe UI", 11, "bold")).pack(anchor="w", padx=16, pady=(12, 4))
-        return f
-
     def _header(self):
         h = ctk.CTkFrame(self, fg_color="transparent")
         h.pack(fill="x", padx=20, pady=(18, 8))
@@ -97,62 +185,27 @@ class App(ctk.CTk):
                                  text_color=MUTED, font=ctk.CTkFont("Segoe UI", 11, "bold"))
         self.pill.pack(side="right")
 
-    def _device_card(self):
-        c = self._card("Controle de entrada")
-        row = ctk.CTkFrame(c, fg_color="transparent")
-        row.pack(fill="x", padx=16, pady=(0, 14))
-        self.combo = ctk.CTkOptionMenu(row, values=["—"], height=36, fg_color=CARD2, button_color=CARD2,
-                                       button_hover_color="#2a2f3a", dropdown_fg_color=CARD2,
-                                       text_color=TEXT, font=ctk.CTkFont("Segoe UI", 13))
-        self.combo.pack(side="left", fill="x", expand=True)
-        ctk.CTkButton(row, text="↻", width=40, height=36, fg_color=CARD2, hover_color="#2a2f3a",
-                      font=ctk.CTkFont("Segoe UI", 16), command=self.refresh).pack(side="left", padx=(8, 0))
-
-    def _live_card(self):
-        c = self._card("Ao vivo")
-        top = ctk.CTkFrame(c, fg_color="transparent")
-        top.pack(fill="x", padx=16)
-        self.lstick, self.rstick = StickView(top, "L"), StickView(top, "R")
-        self.lstick.pack(side="left")
-        mid = ctk.CTkFrame(top, fg_color="transparent")
-        mid.pack(side="left", fill="x", expand=True, padx=14)
-        self.lt = self._trigger(mid, "LT")
-        self.rt = self._trigger(mid, "RT")
-        self.rstick.pack(side="right")
-
-        chips = ctk.CTkFrame(c, fg_color="transparent")
-        chips.pack(fill="x", padx=12, pady=(10, 14))
-        B = self.conv.B
-        names = [("A", B.XUSB_GAMEPAD_A), ("B", B.XUSB_GAMEPAD_B), ("X", B.XUSB_GAMEPAD_X), ("Y", B.XUSB_GAMEPAD_Y),
-                 ("LB", B.XUSB_GAMEPAD_LEFT_SHOULDER), ("RB", B.XUSB_GAMEPAD_RIGHT_SHOULDER),
-                 ("LS", B.XUSB_GAMEPAD_LEFT_THUMB), ("RS", B.XUSB_GAMEPAD_RIGHT_THUMB),
-                 ("Back", B.XUSB_GAMEPAD_BACK), ("Start", B.XUSB_GAMEPAD_START), ("Guide", B.XUSB_GAMEPAD_GUIDE),
-                 ("↑", B.XUSB_GAMEPAD_DPAD_UP), ("↓", B.XUSB_GAMEPAD_DPAD_DOWN),
-                 ("←", B.XUSB_GAMEPAD_DPAD_LEFT), ("→", B.XUSB_GAMEPAD_DPAD_RIGHT)]
-        self.chips = []
-        for i, (n, flag) in enumerate(names):
-            lb = ctk.CTkLabel(chips, text=n, width=44, height=26, corner_radius=8, fg_color=CARD2,
-                              text_color=MUTED, font=ctk.CTkFont("Segoe UI", 11, "bold"))
-            lb.grid(row=i // 8, column=i % 8, padx=3, pady=3)
-            self.chips.append((int(flag), lb))
-        for k in range(8):
-            chips.grid_columnconfigure(k, weight=1)
-
-    def _trigger(self, master, label):
-        f = ctk.CTkFrame(master, fg_color="transparent")
-        f.pack(fill="x", pady=10)
-        ctk.CTkLabel(f, text=label, text_color=MUTED, width=26, font=ctk.CTkFont("Segoe UI", 11, "bold")).pack(side="left")
-        bar = ctk.CTkProgressBar(f, height=10, progress_color=ACCENT, fg_color=CARD2)
-        bar.set(0)
-        bar.pack(side="left", fill="x", expand=True, padx=(6, 0))
-        return bar
+    def _devices_card(self):
+        c = ctk.CTkFrame(self, fg_color=CARD, corner_radius=14)
+        c.pack(fill="both", expand=True, padx=20, pady=6)
+        head = ctk.CTkFrame(c, fg_color="transparent")
+        head.pack(fill="x", padx=16, pady=(12, 2))
+        ctk.CTkLabel(head, text="CONTROLES", text_color=MUTED,
+                     font=ctk.CTkFont("Segoe UI", 11, "bold")).pack(side="left")
+        ctk.CTkButton(head, text="↻  Atualizar", width=96, height=28, fg_color=CARD2, hover_color="#2a2f3a",
+                      font=ctk.CTkFont("Segoe UI", 12), command=lambda: self.rebuild(rescan=True)).pack(side="right")
+        self.list = ctk.CTkScrollableFrame(c, fg_color="transparent", height=240)
+        self.list.pack(fill="both", expand=True, padx=6, pady=(2, 10))
 
     def _options_card(self):
-        c = self._card("Opções")
+        c = ctk.CTkFrame(self, fg_color=CARD, corner_radius=14)
+        c.pack(fill="x", padx=20, pady=6)
+        ctk.CTkLabel(c, text="OPÇÕES (valem para todos os controles)", text_color=MUTED,
+                     font=ctk.CTkFont("Segoe UI", 11, "bold")).pack(anchor="w", padx=16, pady=(12, 4))
         body = ctk.CTkFrame(c, fg_color="transparent")
-        body.pack(fill="x", padx=16, pady=(0, 14))
+        body.pack(fill="x", padx=16, pady=(0, 12))
         r = ctk.CTkFrame(body, fg_color="transparent")
-        r.pack(fill="x", pady=(0, 8))
+        r.pack(fill="x", pady=(0, 6))
         ctk.CTkLabel(r, text="Zona morta", text_color=TEXT, font=ctk.CTkFont("Segoe UI", 13)).pack(side="left")
         self.dz_lbl = ctk.CTkLabel(r, text="8%", text_color=MUTED, width=40)
         self.dz_lbl.pack(side="right")
@@ -164,39 +217,68 @@ class App(ctk.CTk):
         def sw(text):
             s = ctk.CTkSwitch(body, text=text, progress_color=ACCENT, text_color=TEXT,
                               font=ctk.CTkFont("Segoe UI", 13))
-            s.pack(anchor="w", pady=5)
+            s.pack(anchor="w", pady=4)
             return s
         self.sw_swap = sw("Trocar A↔B / X↔Y (layout Nintendo)")
         self.sw_ily = sw("Inverter eixo Y esquerdo")
         self.sw_iry = sw("Inverter eixo Y direito")
         self.sw_hide = sw("Ocultar o controle original (usa HidHide)")
-        ctk.CTkLabel(body, text="Jogos veem só o Xbox 360 virtual, sem controle duplicado.",
-                     text_color=MUTED, font=ctk.CTkFont("Segoe UI", 11)).pack(anchor="w", padx=46)
 
-    # ---------------- lógica ----------------
+    # ---------------- estado ----------------
     def say(self, msg, err=False):
         self.status.configure(text=msg, text_color=DANGER if err else MUTED)
         self.update_idletasks()
 
-    def set_pill(self, on):
-        self.pill.configure(text="  ● Ativo  " if on else "  ● Parado  ",
-                            text_color=ACCENT if on else MUTED)
+    def active(self):
+        return [c for c in self.cards if c.conv]
 
-    def refresh(self):
-        if self.running:
-            return
-        self.devices = Converter.list_devices()
-        vals = [d[1] for d in self.devices] or ["Nenhum controle encontrado"]
-        self.combo.configure(values=vals)
-        self.combo.set(vals[0])
-        self.say(f"{len(self.devices)} controle(s) encontrado(s)")
+    def _sync_chrome(self):
+        n = len(self.active())
+        self.pill.configure(text=f"  ● {n} ativo(s)  " if n else "  ● Parado  ",
+                            text_color=ACCENT if n else MUTED)
+        if self.cards and n == len(self.cards):
+            self.all_btn.configure(text="Parar todos", fg_color=DANGER, hover_color="#dc2626", text_color="white")
+        else:
+            self.all_btn.configure(text="Iniciar todos", fg_color=ACCENT, hover_color=ACCENT_H, text_color="#04150a")
 
-    def _selected(self):
-        if not self.devices:
-            return None
-        label = self.combo.get()
-        return next((d for d in self.devices if d[1] == label), None)
+    def rebuild(self, rescan=False):
+        """Recria os cartões; conversões em andamento são preservadas (casadas pela chave do controle)."""
+        old = {c.key: c for c in self.cards}
+        for c in self.cards:
+            c.destroy()
+        self.cards = []
+        devs = Converter.list_devices(rescan=rescan and not any(c.conv for c in old.values()))
+        keyed = device_keys(devs)
+        for key, dev in keyed:
+            card = DeviceCard(self.list, self, key, dev)
+            card.pack(fill="x", padx=4, pady=5)
+            o = old.pop(key, None)
+            if o and o.conv:
+                card.conv, card.hidden = o.conv, o.hidden
+                card.refresh_state()
+            self.cards.append(card)
+        for o in old.values():  # controle sumiu enquanto convertia
+            if o.conv:
+                self._teardown(o)
+        if not self.cards:
+            ctk.CTkLabel(self.list, text="Nenhum controle encontrado.\nConecte um e clique em Atualizar.",
+                         text_color=MUTED, font=ctk.CTkFont("Segoe UI", 12)).pack(pady=30)
+            self._empty = self.list.winfo_children()[-1]
+        self._sig = [k for k, _ in keyed]
+        self._sync_chrome()
+        self.say(f"{len(self.cards)} controle(s) encontrado(s)")
 
+    def watch(self):
+        """Detecta controles plugados/desplugados sem interromper as conversões."""
+        try:
+            sig = [k for k, _ in device_keys(Converter.list_devices(rescan=False))]
+            if sig != self._sig:
+                self.rebuild()
+        except Exception:
+            pass
+        self.after(2000, self.watch)
+
+    # ---------------- HidHide ----------------
     def _ensure_hidhide(self):
         if hidhide.is_installed():
             return True
@@ -218,86 +300,123 @@ class App(ctk.CTk):
                             "HidHide instalado. Se o Windows pediu, reinicie o computador antes de usar a opção de ocultar.")
         return True
 
-    def toggle(self):
-        if self.running:
-            return self.stop()
-        dev = self._selected()
+    def _release_hidden(self, paths):
+        free = []
+        for p in paths:
+            self.hide_refs[p] = self.hide_refs.get(p, 1) - 1
+            if self.hide_refs[p] <= 0:
+                self.hide_refs.pop(p, None)
+                free.append(p)
+        if free:
+            hidhide.unhide(free)
+
+    # ---------------- iniciar / parar ----------------
+    def start_card(self, card):
+        devs = Converter.list_devices(rescan=not self.active())
+        dev = dict(device_keys(devs)).get(card.key)
         if not dev:
-            messagebox.showinfo("SDL2XInput", "Nenhum controle selecionado.")
-            return
-        self.hidden = []
+            self.say("Controle não encontrado. Clique em Atualizar.", True)
+            return False
+        hidden = []
         if self.sw_hide.get():
             if self._ensure_hidhide():
                 try:
-                    self.hidden = hidhide.hide(dev[3], dev[4], sys.executable)
+                    hidden = hidhide.hide(dev[3], dev[4], sys.executable)
                 except Exception as e:
                     self.say(f"Não foi possível ocultar o original: {e}", True)
-                if not self.hidden:
+                for p in hidden:
+                    self.hide_refs[p] = self.hide_refs.get(p, 0) + 1
+                if not hidden:
                     self.say("Não consegui ocultar o original (reinicie o Windows se acabou de instalar o HidHide). "
                              "Convertendo mesmo assim.", True)
             else:
                 self.sw_hide.deselect()
+        conv = Converter(self.vg)
         try:
-            self.conv.open(dev[0])
-            self.conv.start()
+            conv.open(dev[0])
+            conv.start()
         except Exception as e:
-            hidhide.unhide(self.hidden)
+            self._release_hidden(hidden)
             messagebox.showerror("SDL2XInput", str(e))
-            return
-        self.running = True
-        hires_timer(True)
-        self.btn.configure(text="Parar conversão", fg_color=DANGER, hover_color="#dc2626", text_color="white")
-        self.combo.configure(state="disabled")
-        self.set_pill(True)
-        if self.hidden:
-            self.say("Convertendo → Xbox 360 virtual · controle original oculto")
-        elif not self.status.cget("text").startswith("Não consegui"):
-            self.say("Convertendo → Xbox 360 virtual")
-        self.loop()
+            return False
+        card.dev, card.conv, card.hidden = dev, conv, hidden
+        if not self.active() or len(self.active()) == 1:
+            hires_timer(True)
+        card.refresh_state()
+        self._sync_chrome()
+        if hidden:
+            self.say(f"{dev[2]}: convertendo · controle original oculto")
+        elif "Não consegui" not in self.status.cget("text"):
+            self.say(f"{dev[2]}: convertendo → Xbox 360 virtual")
+        if not self.looping:
+            self.looping = True
+            self.loop()
+        return True
 
-    def stop(self, msg="Parado"):
-        self.running = False
-        self.conv.stop()
-        self.conv.close_source()
-        if self.hidden:
-            hidhide.unhide(self.hidden)
-            self.hidden = []
-        hires_timer(False)
-        self.btn.configure(text="Iniciar conversão", fg_color=ACCENT, hover_color=ACCENT_H, text_color="#04150a")
-        self.combo.configure(state="normal")
-        self.set_pill(False)
-        self.say(msg)
+    def _teardown(self, card):
+        conv, hidden = card.conv, card.hidden
+        card.conv, card.hidden = None, []
+        try:
+            conv.stop()
+            conv.close_source()
+        except Exception:
+            pass
+        self._release_hidden(hidden)
+
+    def stop_card(self, card, msg=None):
+        if not card.conv:
+            return
+        self._teardown(card)
+        if not self.active():
+            hires_timer(False)
+        try:
+            card.refresh_state()
+        except Exception:
+            pass
+        self._sync_chrome()
+        self.say(msg or f"{card.dev[2]}: parado")
+
+    def toggle_all(self):
+        if self.cards and len(self.active()) == len(self.cards):
+            for c in list(self.active()):
+                self.stop_card(c)
+            self.say("Todos parados")
+            return
+        if not self.cards:
+            messagebox.showinfo("SDL2XInput", "Nenhum controle encontrado.")
+            return
+        for c in self.cards:
+            if not c.conv:
+                if self.start_card(c):
+                    c.refresh_state()
 
     def loop(self):
-        if not self.running:
+        cards = self.active()
+        if not cards:
+            self.looping = False
             return
-        c = self.conv
-        c.deadzone = self.dz.get()
-        c.swap_ab = bool(self.sw_swap.get())
-        c.invert_ly, c.invert_ry = bool(self.sw_ily.get()), bool(self.sw_iry.get())
-        try:
-            s = c.poll()
-        except Exception as e:
-            self.stop(f"Parado: {e}")
-            return
+        dz = self.dz.get()
+        swap, ily, iry = bool(self.sw_swap.get()), bool(self.sw_ily.get()), bool(self.sw_iry.get())
+        ui = False
         now = time.perf_counter()
-        if s and now - self._last_ui > 0.033:  # UI a ~30 Hz; leitura continua a ~1 kHz
-            self._last_ui = now
-            self.lstick.set(s["lx"], s["ly"])
-            self.rstick.set(s["rx"], s["ry"])
-            self.lt.set(s["lt"] / 255)
-            self.rt.set(s["rt"] / 255)
-            active = {int(b) for b in s["buttons"]}
-            for flag, lb in self.chips:
-                on = flag in active
-                if self._chip_state.get(flag) != on:
-                    self._chip_state[flag] = on
-                    lb.configure(fg_color=ACCENT if on else CARD2, text_color="#04150a" if on else MUTED)
+        if now - self._last_ui > 0.033:  # UI a ~30 Hz; leitura continua a ~1 kHz
+            self._last_ui, ui = now, True
+        for card in cards:
+            c = card.conv
+            c.deadzone, c.swap_ab, c.invert_ly, c.invert_ry = dz, swap, ily, iry
+            try:
+                s = c.poll()
+            except Exception as e:
+                self.stop_card(card, f"{card.dev[2]}: parado ({e})")
+                continue
+            if ui and s:
+                card.update_live(s)
         self.after(1, self.loop)
 
     def on_close(self):
-        if self.running:
-            self.stop()
+        for c in list(self.active()):
+            self._teardown(c)
+        hires_timer(False)
         self.destroy()
 
 
@@ -317,4 +436,3 @@ def run_gui():
 
 if __name__ == "__main__":
     run_gui()
-

@@ -160,9 +160,13 @@ class Converter:
         sdl_ctrl.init()
 
     @staticmethod
-    def list_devices():
-        pygame.joystick.quit()
-        pygame.joystick.init()
+    def list_devices(rescan=True):
+        # rescan=False preserva controles já abertos (reiniciar o subsistema os fecharia)
+        if rescan:
+            pygame.joystick.quit()
+            pygame.joystick.init()
+        else:
+            pygame.event.pump()
         out = []
         for i in range(pygame.joystick.get_count()):
             name = pygame.joystick.Joystick(i).get_name()
@@ -283,40 +287,53 @@ def run_cli(args):
         raise SystemExit("Nenhum controle SDL encontrado.")
     for _, label, *_ in devs:
         print(label)
-    dev = next((d for d in devs if d[0] == args.index), None)
-    if dev is None:
-        raise SystemExit(f"Índice {args.index} inválido. Use um dos listados acima.")
-    conv = Converter(vg, args.deadzone, args.swap_ab, args.invert_ly, args.invert_ry)
-    hidden = []
+    if args.all:
+        chosen = devs
+    else:
+        chosen = []
+        for idx in args.index or [0]:
+            d = next((d for d in devs if d[0] == idx), None)
+            if d is None:
+                raise SystemExit(f"Índice {idx} inválido. Use os listados acima.")
+            chosen.append(d)
+    hide_mod = None
     if args.hide_original:
-        import hidhide
-        if not hidhide.is_installed():
+        import hidhide as hide_mod
+        if not hide_mod.is_installed():
             raise SystemExit("HidHide não instalado. Use a interface gráfica para instalá-lo.")
-        _, _, _, vid, pid = dev
-        hidden = hidhide.hide(vid, pid, sys.executable)
-        print(f"Controle original oculto ({len(hidden)} dispositivo(s)).")
-    conv.open(args.index)
-    conv.start()
-    print(f"Convertendo '{dev[2]}' -> Xbox 360 virtual. Ctrl+C para sair.")
+    convs, hidden = [], set()
+    for dev in chosen:
+        if hide_mod:
+            paths = hide_mod.hide(dev[3], dev[4], sys.executable)
+            hidden.update(paths)
+            print(f"Controle original oculto: {dev[2]} ({len(paths)} dispositivo(s))")
+        c = Converter(vg, args.deadzone, args.swap_ab, args.invert_ly, args.invert_ry)
+        c.open(dev[0])
+        c.start()
+        convs.append(c)
+        print(f"Convertendo '{dev[2]}' -> Xbox 360 virtual #{len(convs)}")
+    print("Ctrl+C para sair.")
     hires_timer(True)
     try:
         while True:
-            conv.poll()
+            for c in convs:
+                c.poll()
             time.sleep(0.001)  # ~1 kHz com o timer de 1 ms ativo
     except KeyboardInterrupt:
         pass
     finally:
-        conv.stop()
-        if hidden:
-            import hidhide
-            hidhide.unhide(hidden)
+        for c in convs:
+            c.stop()
+        if hide_mod and hidden:
+            hide_mod.unhide(list(hidden))
         hires_timer(False)
 
 
 def main():
     ap = argparse.ArgumentParser(description="Converte controles SDL em Xbox 360 (XInput) virtual")
     ap.add_argument("--cli", action="store_true", help="modo terminal em vez da GUI")
-    ap.add_argument("--index", type=int, default=0, help="índice do controle (CLI)")
+    ap.add_argument("--index", type=int, nargs="+", help="índice(s) do(s) controle(s) (CLI), ex.: --index 0 2")
+    ap.add_argument("--all", action="store_true", help="converte todos os controles (CLI)")
     ap.add_argument("--deadzone", type=float, default=0.08)
     ap.add_argument("--hide-original", action="store_true", help="oculta o controle original (requer HidHide)")
     ap.add_argument("--swap-ab", action="store_true")
