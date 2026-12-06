@@ -1,4 +1,4 @@
-"""
+﻿"""
 SDL2XInput - converte controles lidos via SDL2 (DirectInput/genéricos) em um
 controle Xbox 360 virtual (XInput) usando o driver ViGEmBus.
 
@@ -90,6 +90,18 @@ def load_vigem(ask=None, notify=None):
                          "Reinicie e abra o programa de novo.")
 
 
+def _vid_pid(index):
+    """VID/PID do dispositivo via SDL2 (o pygame não expõe)."""
+    try:
+        import ctypes
+        sdl = ctypes.CDLL(os.path.join(os.path.dirname(pygame.__file__), "SDL2.dll"))
+        sdl.SDL_JoystickGetDeviceVendor.restype = ctypes.c_uint16
+        sdl.SDL_JoystickGetDeviceProduct.restype = ctypes.c_uint16
+        return sdl.SDL_JoystickGetDeviceVendor(index), sdl.SDL_JoystickGetDeviceProduct(index)
+    except Exception:
+        return None, None
+
+
 def hires_timer(on):
     """Pede ao Windows resolução de timer de 1 ms (padrão é ~15,6 ms)."""
     try:
@@ -155,7 +167,10 @@ class Converter:
         for i in range(pygame.joystick.get_count()):
             name = pygame.joystick.Joystick(i).get_name()
             kind = "mapeado" if sdl_ctrl.is_controller(i) else "genérico"
-            out.append((i, f"{i}: {name} [{kind}]", name))
+            vid, pid = _vid_pid(i)
+            if (vid, pid) == (0x045E, 0x028E):  # Xbox 360 (XInput): já é o destino, evita loop
+                continue
+            out.append((i, f"{i}: {name} [{kind}]", name, vid, pid))
         return out
 
     def open(self, index):
@@ -266,12 +281,23 @@ def run_cli(args):
     devs = Converter.list_devices()
     if not devs:
         raise SystemExit("Nenhum controle SDL encontrado.")
-    for _, label, _ in devs:
+    for _, label, *_ in devs:
         print(label)
+    dev = next((d for d in devs if d[0] == args.index), None)
+    if dev is None:
+        raise SystemExit(f"Índice {args.index} inválido. Use um dos listados acima.")
     conv = Converter(vg, args.deadzone, args.swap_ab, args.invert_ly, args.invert_ry)
+    hidden = []
+    if args.hide_original:
+        import hidhide
+        if not hidhide.is_installed():
+            raise SystemExit("HidHide não instalado. Use a interface gráfica para instalá-lo.")
+        _, _, _, vid, pid = dev
+        hidden = hidhide.hide(vid, pid, sys.executable)
+        print(f"Controle original oculto ({len(hidden)} dispositivo(s)).")
     conv.open(args.index)
     conv.start()
-    print(f"Convertendo '{devs[args.index][2]}' -> Xbox 360 virtual. Ctrl+C para sair.")
+    print(f"Convertendo '{dev[2]}' -> Xbox 360 virtual. Ctrl+C para sair.")
     hires_timer(True)
     try:
         while True:
@@ -281,118 +307,10 @@ def run_cli(args):
         pass
     finally:
         conv.stop()
+        if hidden:
+            import hidhide
+            hidhide.unhide(hidden)
         hires_timer(False)
-
-
-# ---------------------------------------------------------------- GUI
-def run_gui():
-    import tkinter as tk
-    from tkinter import ttk, messagebox
-
-    boot = tk.Tk(); boot.withdraw()
-    try:
-        vg = load_vigem(ask=lambda m: messagebox.askyesno("SDL2XInput", m))
-    except SystemExit as e:
-        messagebox.showerror("SDL2XInput", str(e))
-        boot.destroy()
-        return
-    boot.destroy()
-
-    Converter.init_sdl()
-    hires_timer(True)
-    root = tk.Tk()
-    root.title("SDL → XInput (Xbox 360)")
-    root.geometry("440x420")
-    conv = Converter(vg)
-    devices = []
-    running = {"on": False}
-
-    frm = ttk.Frame(root, padding=12)
-    frm.pack(fill="both", expand=True)
-
-    ttk.Label(frm, text="Controle de entrada (SDL):").pack(anchor="w")
-    row = ttk.Frame(frm); row.pack(fill="x", pady=4)
-    combo = ttk.Combobox(row, state="readonly")
-    combo.pack(side="left", fill="x", expand=True)
-
-    def refresh():
-        nonlocal devices
-        if running["on"]:
-            return
-        devices = Converter.list_devices()
-        combo["values"] = [d[1] for d in devices]
-        if devices:
-            combo.current(0)
-        else:
-            combo.set("")
-        status.set(f"{len(devices)} controle(s) encontrado(s)")
-
-    ttk.Button(row, text="Atualizar", command=refresh).pack(side="left", padx=(6, 0))
-
-    opt = ttk.LabelFrame(frm, text="Opções", padding=8); opt.pack(fill="x", pady=8)
-    dz = tk.DoubleVar(value=0.08)
-    swap = tk.BooleanVar(); ily = tk.BooleanVar(); iry = tk.BooleanVar()
-    ttk.Label(opt, text="Zona morta").grid(row=0, column=0, sticky="w")
-    ttk.Scale(opt, from_=0, to=0.5, variable=dz, length=200).grid(row=0, column=1, padx=8)
-    ttk.Checkbutton(opt, text="Trocar A↔B / X↔Y (layout Nintendo)", variable=swap).grid(row=1, column=0, columnspan=2, sticky="w")
-    ttk.Checkbutton(opt, text="Inverter eixo Y esquerdo", variable=ily).grid(row=2, column=0, columnspan=2, sticky="w")
-    ttk.Checkbutton(opt, text="Inverter eixo Y direito", variable=iry).grid(row=3, column=0, columnspan=2, sticky="w")
-
-    live = tk.StringVar(value="—")
-    ttk.Label(frm, textvariable=live, font=("Consolas", 9), justify="left").pack(anchor="w", pady=6)
-    status = tk.StringVar()
-    ttk.Label(frm, textvariable=status, foreground="#555").pack(anchor="w")
-
-    btn = ttk.Button(frm, text="Iniciar")
-    btn.pack(fill="x", pady=8)
-
-    def loop():
-        if not running["on"]:
-            return
-        conv.deadzone, conv.swap_ab = dz.get(), swap.get()
-        conv.invert_ly, conv.invert_ry = ily.get(), iry.get()
-        try:
-            s = conv.poll()
-        except Exception as e:
-            toggle(force_stop=True)
-            status.set(f"Parado: {e}")
-            return
-        names = [str(b).split(".")[-1].replace("XUSB_GAMEPAD_", "") for b in s.get("buttons", [])]
-        live.set(f"L ({s['lx']:6d},{s['ly']:6d})  R ({s['rx']:6d},{s['ry']:6d})\n"
-                 f"LT {s['lt']:3d}  RT {s['rt']:3d}\nBotões: {', '.join(names) or '-'}")
-        root.after(1, loop)
-
-    def toggle(force_stop=False):
-        if running["on"] or force_stop:
-            running["on"] = False
-            conv.stop(); conv.close_source()
-            btn.config(text="Iniciar"); combo.config(state="readonly")
-            if not force_stop:
-                status.set("Parado")
-            return
-        if not devices or combo.current() < 0:
-            messagebox.showinfo("SDL2XInput", "Nenhum controle selecionado.")
-            return
-        try:
-            conv.open(devices[combo.current()][0])
-            conv.start()
-        except Exception as e:
-            messagebox.showerror("SDL2XInput", str(e)); return
-        running["on"] = True
-        btn.config(text="Parar"); combo.config(state="disabled")
-        status.set("Convertendo → Xbox 360 virtual")
-        loop()
-
-    btn.config(command=toggle)
-
-    def on_close():
-        running["on"] = False
-        conv.stop(); conv.close_source()
-        root.destroy()
-
-    root.protocol("WM_DELETE_WINDOW", on_close)
-    refresh()
-    root.mainloop()
 
 
 def main():
@@ -400,12 +318,20 @@ def main():
     ap.add_argument("--cli", action="store_true", help="modo terminal em vez da GUI")
     ap.add_argument("--index", type=int, default=0, help="índice do controle (CLI)")
     ap.add_argument("--deadzone", type=float, default=0.08)
+    ap.add_argument("--hide-original", action="store_true", help="oculta o controle original (requer HidHide)")
     ap.add_argument("--swap-ab", action="store_true")
     ap.add_argument("--invert-ly", action="store_true")
     ap.add_argument("--invert-ry", action="store_true")
     args = ap.parse_args()
-    run_cli(args) if args.cli else run_gui()
+    if args.cli:
+        run_cli(args)
+    else:
+        import gui
+        gui.run_gui()
 
 
 if __name__ == "__main__":
     main()
+
+
+
