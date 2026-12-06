@@ -217,15 +217,15 @@ class App(ctk.CTk):
         self.dz.set(0.08)
         self.dz.pack(side="right", padx=8)
 
-        def sw(text):
+        def sw(text, command=None):
             s = ctk.CTkSwitch(body, text=text, progress_color=ACCENT, text_color=TEXT,
-                              font=ctk.CTkFont("Segoe UI", 13))
+                              font=ctk.CTkFont("Segoe UI", 13), command=command)
             s.pack(anchor="w", pady=4)
             return s
         self.sw_swap = sw("Trocar A↔B / X↔Y (layout Nintendo)")
         self.sw_ily = sw("Inverter eixo Y esquerdo")
         self.sw_iry = sw("Inverter eixo Y direito")
-        self.sw_hide = sw("Ocultar o controle original (usa HidHide)")
+        self.sw_hide = sw("Ocultar o controle original (usa HidHide)", self.on_hide_toggle)
 
     # ---------------- estado ----------------
     def say(self, msg, err=False):
@@ -293,11 +293,41 @@ class App(ctk.CTk):
             self.say(f"Falha ao instalar o HidHide: {e}", True)
             return False
         if not ok:
-            self.say("HidHide não foi instalado.", True)
+            self.say(f"HidHide não foi instalado (código {hidhide.last_exit_code}). Conclua o instalador até o fim e, "
+                     "se ele pedir, reinicie o Windows. Depois ligue a opção de novo.", True)
             return False
         messagebox.showinfo("HidHide instalado",
                             "HidHide instalado. Se o Windows pediu, reinicie o computador antes de usar a opção de ocultar.")
         return True
+
+    def on_hide_toggle(self):
+        """Aplica/remove o ocultamento nos controles que já estão conectados."""
+        want = bool(self.sw_hide.get())
+        if want and not self._ensure_hidhide():
+            self.sw_hide.deselect()
+            return
+        if not self.active():
+            self.say("Ocultar o original: será aplicado ao conectar." if want else "")
+            return
+        missing = False
+        for card in self.active():
+            if want and not card.hidden:
+                try:
+                    paths = hidhide.hide(card.dev[3], card.dev[4], sys.executable)
+                except Exception as e:
+                    self.say(f"Não foi possível ocultar o original: {e}", True)
+                    continue
+                for p in paths:
+                    self.hide_refs[p] = self.hide_refs.get(p, 0) + 1
+                card.hidden = paths
+                missing |= not paths
+            elif not want and card.hidden:
+                paths, card.hidden = card.hidden, []
+                self._release_hidden(paths)
+        if want and missing:
+            self.say("O HidHide não encontrou o controle (reinicie o Windows se acabou de instalar o HidHide).", True)
+        else:
+            self.say("Controle original oculto" if want else "Controle original visível de novo")
 
     def _release_hidden(self, paths):
         free = []

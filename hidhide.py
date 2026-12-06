@@ -84,6 +84,9 @@ def unhide(paths):
             pass
 
 
+last_exit_code = None
+
+
 def download_and_install(progress=lambda m: None):
     """Baixa o instalador oficial do HidHide, verifica a assinatura e executa (pede UAC)."""
     progress("Consultando a versão mais recente do HidHide…")
@@ -107,8 +110,10 @@ def download_and_install(progress=lambda m: None):
         raise RuntimeError("A assinatura do instalador do HidHide não pôde ser verificada. Abortado.")
 
     progress("Instalando HidHide (siga o instalador)…")
-    subprocess.run(
+    global last_exit_code
+    r = subprocess.run(
         ["powershell", "-NoProfile", "-Command",
-         f"Start-Process -LiteralPath '{dest}' -Verb RunAs -Wait"],
+         f"$p = Start-Process -LiteralPath '{dest}' -Verb RunAs -Wait -PassThru; exit $p.ExitCode"],
         creationflags=NOWIN)
+    last_exit_code = r.returncode
     return is_installed()
