@@ -13,13 +13,39 @@ ASSET_RE = re.compile(r"^HidHide_[\d.]+_x64\.exe$")
 ASSET_PREFIX = "https://github.com/nefarius/HidHide/releases/download/"
 
 
+def _registry_locations():
+    """Pastas de instalação do HidHide registradas no Windows (cobre instalações fora do caminho padrão)."""
+    out = []
+    try:
+        import winreg
+        for root in (r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+                     r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"):
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, root) as k:
+                for n in range(winreg.QueryInfoKey(k)[0]):
+                    try:
+                        with winreg.OpenKey(k, winreg.EnumKey(k, n)) as s:
+                            name = winreg.QueryValueEx(s, "DisplayName")[0]
+                            if "hidhide" in name.lower():
+                                out.append(winreg.QueryValueEx(s, "InstallLocation")[0])
+                    except OSError:
+                        pass
+    except Exception:
+        pass
+    return out
+
+
 def cli_path():
-    roots = [os.environ.get("ProgramFiles", r"C:\Program Files")]
-    for r in roots:
-        for sub in ("", "x64"):
-            p = os.path.join(r, "Nefarius Software Solutions", "HidHide", sub, "HidHideCLI.exe")
-            if os.path.isfile(p):
-                return p
+    dirs = []
+    for env in ("ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"):
+        r = os.environ.get(env)
+        if r:
+            dirs += [os.path.join(r, "Nefarius Software Solutions", "HidHide"),
+                     os.path.join(r, "Nefarius Software Solutions", "HidHide", "x64")]
+    dirs += _registry_locations()
+    for d in dirs:
+        p = os.path.join(d, "HidHideCLI.exe")
+        if os.path.isfile(p):
+            return p
     return None
 
 

@@ -293,8 +293,8 @@ class App(ctk.CTk):
             self.say(f"Falha ao instalar o HidHide: {e}", True)
             return False
         if not ok:
-            self.say(f"HidHide não foi instalado (código {hidhide.last_exit_code}). Conclua o instalador até o fim e, "
-                     "se ele pedir, reinicie o Windows. Depois ligue a opção de novo.", True)
+            self.say(f"HidHide não foi encontrado após a instalação (código {hidhide.last_exit_code}). Instale-o manualmente em "
+                     "github.com/nefarius/HidHide/releases, reinicie o Windows e ligue a opção de novo.", True)
             return False
         messagebox.showinfo("HidHide instalado",
                             "HidHide instalado. Se o Windows pediu, reinicie o computador antes de usar a opção de ocultar.")
