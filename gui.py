@@ -9,7 +9,7 @@ import customtkinter as ctk
 from PIL import Image
 
 import hidhide
-from sdl2xinput import Converter, hires_timer, load_vigem
+from sdl2xinput import Converter, __version__, hires_timer, load_vigem
 
 BG, CARD, CARD2 = "#0e1015", "#171a21", "#20242d"
 ACCENT, ACCENT_H = "#22c55e", "#16a34a"
@@ -143,7 +143,7 @@ class App(ctk.CTk):
     def __init__(self, vg):
         super().__init__(fg_color=BG)
         ctk.set_appearance_mode("dark")
-        self.title("SDL2XInput")
+        self.title(f"SDL2XInput {__version__}")
         self.geometry("560x780")
         self.minsize(540, 700)
         try:
@@ -154,6 +154,7 @@ class App(ctk.CTk):
         self.cards = []
         self.hide_refs = {}
         self.looping = False
+        self._busy = False
         self._last_ui = 0.0
         self._sig = None
 
@@ -182,7 +183,7 @@ class App(ctk.CTk):
         t.pack(side="left", padx=12)
         ctk.CTkLabel(t, text="SDL → XInput", text_color=TEXT,
                      font=ctk.CTkFont("Segoe UI", 22, "bold")).pack(anchor="w")
-        ctk.CTkLabel(t, text="Qualquer controle como Xbox 360", text_color=MUTED,
+        ctk.CTkLabel(t, text=f"Qualquer controle como Xbox 360  ·  v{__version__}", text_color=MUTED,
                      font=ctk.CTkFont("Segoe UI", 12)).pack(anchor="w")
         self.pill = ctk.CTkLabel(h, text="  ● Parado  ", corner_radius=20, fg_color=CARD2,
                                  text_color=MUTED, font=ctk.CTkFont("Segoe UI", 11, "bold"))
@@ -290,11 +291,14 @@ class App(ctk.CTk):
         def prog(m):
             self.say(m)
             self.update()
+        self._busy = True
         try:
             ok = hidhide.download_and_install(prog)
         except Exception as e:
             self.say(f"Falha ao instalar o HidHide: {e}", True)
             return False
+        finally:
+            self._busy = False
         if not ok:
             extra = f" Log: {hidhide.last_log}" if hidhide.last_log else ""
             self.say(f"O HidHide não foi instalado (código {hidhide.last_exit_code}).{extra} "
@@ -305,6 +309,8 @@ class App(ctk.CTk):
 
     def on_hide_toggle(self):
         """Aplica/remove o ocultamento nos controles que já estão conectados."""
+        if self._busy:
+            return
         want = bool(self.sw_hide.get())
         if want and not self._ensure_hidhide():
             self.sw_hide.deselect()
@@ -344,6 +350,8 @@ class App(ctk.CTk):
 
     # ---------------- iniciar / parar ----------------
     def start_card(self, card):
+        if self._busy:
+            return False
         devs = Converter.list_devices(rescan=not self.active())
         dev = dict(device_keys(devs)).get(card.key)
         if not dev:

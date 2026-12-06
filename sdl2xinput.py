@@ -22,6 +22,7 @@ os.environ.setdefault("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1")  # funciona m
 import pygame
 from pygame._sdl2 import controller as sdl_ctrl
 
+__version__ = "1.2.6"
 VIGEM_URL = "https://github.com/nefarius/ViGEmBus/releases"
 
 
@@ -339,6 +340,7 @@ def main():
     ap.add_argument("--swap-ab", action="store_true")
     ap.add_argument("--invert-ly", action="store_true")
     ap.add_argument("--invert-ry", action="store_true")
+    ap.add_argument("--version", action="version", version=f"SDL2XInput {__version__}")
     args = ap.parse_args()
     if args.cli:
         run_cli(args)

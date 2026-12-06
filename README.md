@@ -36,8 +36,8 @@ CLI options: `--index N [N ...]`, `--all`, `--deadzone`, `--swap-ab`, `--invert-
 
 ```powershell
 python make_icon.py
-pyinstaller --onefile --windowed --name SDL2XInput --collect-all vgamepad --collect-all customtkinter --icon assets\icon.ico --add-data "assets;assets" sdl2xinput.py
-pyinstaller --onefile --console  --name SDL2XInput-cli --collect-all vgamepad --collect-all customtkinter --icon assets\icon.ico --add-data "assets;assets" sdl2xinput.py
+pyinstaller --onefile --windowed --name SDL2XInput --collect-all vgamepad --collect-all customtkinter --icon assets\icon.ico --version-file version_info.txt --add-data "assets;assets" sdl2xinput.py
+pyinstaller --onefile --console  --name SDL2XInput-cli --collect-all vgamepad --collect-all customtkinter --icon assets\icon.ico --version-file version_info.txt --add-data "assets;assets" sdl2xinput.py
 ```
 
 ## Notes
