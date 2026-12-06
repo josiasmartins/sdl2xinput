@@ -136,10 +136,35 @@ def _wait_installed(seconds, progress, msg):
     return is_installed()
 
 
+def work_dir():
+    """Pasta de trabalho com permissões normais (o mkdtemp do Python 3.12 cria pastas só para Administradores)."""
+    d = os.path.join(os.environ.get("LOCALAPPDATA", tempfile.gettempdir()), "SDL2XInput", "hidhide")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def _read_logs(d):
+    out = []
+    for f in os.listdir(d):
+        if f.lower().endswith((".log", ".txt")) and f != "install-report.txt":
+            p = os.path.join(d, f)
+            for enc in ("utf-16", "utf-8", "cp1252"):
+                try:
+                    with open(p, "rb") as fh:
+                        out.append(f"--- {f}\n" + fh.read().decode(enc)[-3000:])
+                    break
+                except Exception:
+                    continue
+    return "\n".join(out)
+
+
 def download_and_install(progress=lambda m: None):
-    """Baixa o instalador oficial do HidHide, verifica a assinatura e instala.
-    Tenta o modo silencioso; se o HidHide não aparecer, abre o instalador normal."""
+    """Baixa o instalador oficial do HidHide, verifica a assinatura e instala (UAC).
+    Tenta /passive (instala sozinho mostrando progresso); depois modo silencioso do Advanced Installer;
+    por fim o instalador normal. Grava um relatório em %LOCALAPPDATA%/SDL2XInput/hidhide."""
     global last_exit_code, last_log
+    d = work_dir()
+    report = []
     progress("Consultando a versão mais recente do HidHide…")
     req = urllib.request.Request(RELEASE_API, headers={"User-Agent": "sdl2xinput"})
     with urllib.request.urlopen(req, timeout=20) as r:
@@ -148,9 +173,10 @@ def download_and_install(progress=lambda m: None):
                   if ASSET_RE.match(a["name"]) and a["browser_download_url"].startswith(ASSET_PREFIX)), None)
     if not asset:
         raise RuntimeError("Instalador do HidHide não encontrado na release.")
-    dest = os.path.join(tempfile.mkdtemp(prefix="hidhide_"), asset["name"])
+    dest = os.path.join(d, asset["name"])
     progress("Baixando HidHide…")
     urllib.request.urlretrieve(asset["browser_download_url"], dest)
+    report.append(f"baixado: {asset['name']} ({os.path.getsize(dest)} bytes) de {rel.get('tag_name')}")
 
     sig = subprocess.run(
         ["powershell", "-NoProfile", "-Command",
@@ -159,22 +185,25 @@ def download_and_install(progress=lambda m: None):
         capture_output=True, text=True, creationflags=NOWIN)
     if sig.stdout.strip() != "OK":
         raise RuntimeError("A assinatura do instalador do HidHide não pôde ser verificada. Abortado.")
+    report.append("assinatura: válida (Nefarius Software Solutions)")
 
-    log = os.path.join(os.path.dirname(dest), "install.log")
-    # 1) silencioso (aceite o pedido de administrador do Windows)
-    last_exit_code = _launch(dest, ["/exenoui", "/qn", "/norestart", "/L*v", f'"{log}"'], progress,
-                             "Instalando HidHide… aceite o pedido de administrador do Windows")
-    if not _wait_installed(40, progress, "Finalizando a instalação do HidHide…"):
-        # 2) instalador normal, visível
-        last_exit_code = _launch(dest, [], progress,
-                                 "Siga o instalador do HidHide até o fim (Next → Install → Finish)")
-        _wait_installed(30, progress, "Finalizando a instalação do HidHide…")
-    ok = is_installed()
-    if not ok and os.path.isfile(log):
-        try:
-            with open(log, "rb") as f:
-                txt = f.read().decode("utf-16", errors="ignore") or ""
-            last_log = " | ".join(l.strip() for l in txt.splitlines() if "error" in l.lower() or "return value 3" in l.lower())[-300:]
-        except Exception:
-            pass
+    log1, log2 = os.path.join(d, "install-burn.log"), os.path.join(d, "install-msi.log")
+    steps = [
+        (["/passive", "/norestart", "/log", f'"{log1}"'], "Instalando HidHide… aceite o pedido de administrador do Windows"),
+        (["/exenoui", "/qn", "/norestart", "/L*v", f'"{log2}"'], "Tentando instalação silenciosa alternativa…"),
+        ([], "Siga o instalador do HidHide até o fim (Next → Install → Finish)"),
+    ]
+    ok = False
+    for args, msg in steps:
+        last_exit_code = _launch(dest, args, progress, msg)
+        ok = _wait_installed(25, progress, "Finalizando a instalação do HidHide…")
+        report.append(f"passo {args or 'interativo'}: código {last_exit_code}, instalado={ok}")
+        if ok:
+            break
+    logs = _read_logs(d)
+    report.append("cli: " + str(cli_path()))
+    with open(os.path.join(d, "install-report.txt"), "w", encoding="utf-8") as f:
+        f.write("\n".join(report) + "\n\n" + logs)
+    if not ok:
+        last_log = " | ".join(report[-2:])[-250:] + f" · detalhes em {os.path.join(d, 'install-report.txt')}"
     return ok
