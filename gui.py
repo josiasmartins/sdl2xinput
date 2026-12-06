@@ -74,8 +74,10 @@ class DeviceCard(ctk.CTkFrame):
         self.sub = ctk.CTkLabel(t, text=self._sub(), text_color=MUTED, anchor="w",
                                 font=ctk.CTkFont("Segoe UI", 11))
         self.sub.pack(anchor="w")
-        self.switch = ctk.CTkSwitch(top, text="", width=46, progress_color=ACCENT, command=self._on_switch)
+        self.switch = ctk.CTkButton(top, text="Conectar", width=108, height=34, corner_radius=10,
+                                    font=ctk.CTkFont("Segoe UI", 13, "bold"), command=self._on_switch)
         self.switch.pack(side="right")
+        self._style_btn()
 
         live = ctk.CTkFrame(self, fg_color="transparent")
         live.pack(fill="x", padx=14, pady=(4, 10))
@@ -103,16 +105,21 @@ class DeviceCard(ctk.CTkFrame):
         bar.pack(side="left", fill="x", expand=True, padx=(4, 0))
         return bar
 
-    def _on_switch(self):
-        if self.switch.get():
-            if not self.app.start_card(self):
-                self.switch.deselect()
+    def _style_btn(self):
+        if self.conv:
+            self.switch.configure(text="Desconectar", fg_color=DANGER, hover_color="#dc2626", text_color="white")
         else:
+            self.switch.configure(text="Conectar", fg_color=ACCENT, hover_color=ACCENT_H, text_color="#04150a")
+
+    def _on_switch(self):
+        if self.conv:
             self.app.stop_card(self)
+        else:
+            self.app.start_card(self)
 
     def refresh_state(self):
         self.sub.configure(text=self._sub())
-        (self.switch.select if self.conv else self.switch.deselect)()
+        self._style_btn()
         if not self.conv:
             self.ls.set(0, 0); self.rs.set(0, 0)
             self.lt.set(0); self.rt.set(0)
@@ -154,13 +161,9 @@ class App(ctk.CTk):
         self._devices_card()
         self._options_card()
 
-        self.all_btn = ctk.CTkButton(self, text="Iniciar todos", height=46, corner_radius=12,
-                                     fg_color=ACCENT, hover_color=ACCENT_H, text_color="#04150a",
-                                     font=ctk.CTkFont("Segoe UI", 15, "bold"), command=self.toggle_all)
-        self.all_btn.pack(fill="x", padx=20, pady=(6, 6))
         self.status = ctk.CTkLabel(self, text="", text_color=MUTED, font=ctk.CTkFont("Segoe UI", 12),
                                    wraplength=500, justify="center")
-        self.status.pack(pady=(0, 10))
+        self.status.pack(pady=(4, 12))
 
         self.protocol("WM_DELETE_WINDOW", self.on_close)
         self.rebuild()
@@ -236,10 +239,6 @@ class App(ctk.CTk):
         n = len(self.active())
         self.pill.configure(text=f"  ● {n} ativo(s)  " if n else "  ● Parado  ",
                             text_color=ACCENT if n else MUTED)
-        if self.cards and n == len(self.cards):
-            self.all_btn.configure(text="Parar todos", fg_color=DANGER, hover_color="#dc2626", text_color="white")
-        else:
-            self.all_btn.configure(text="Iniciar todos", fg_color=ACCENT, hover_color=ACCENT_H, text_color="#04150a")
 
     def rebuild(self, rescan=False):
         """Recria os cartões; conversões em andamento são preservadas (casadas pela chave do controle)."""
@@ -375,20 +374,6 @@ class App(ctk.CTk):
             pass
         self._sync_chrome()
         self.say(msg or f"{card.dev[2]}: parado")
-
-    def toggle_all(self):
-        if self.cards and len(self.active()) == len(self.cards):
-            for c in list(self.active()):
-                self.stop_card(c)
-            self.say("Todos parados")
-            return
-        if not self.cards:
-            messagebox.showinfo("SDL2XInput", "Nenhum controle encontrado.")
-            return
-        for c in self.cards:
-            if not c.conv:
-                if self.start_card(c):
-                    c.refresh_state()
 
     def loop(self):
         cards = self.active()
