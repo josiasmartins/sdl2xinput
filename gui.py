@@ -304,7 +304,20 @@ class App(ctk.CTk):
             self.say(f"O HidHide não foi instalado (código {hidhide.last_exit_code}).{extra} "
                      "Tente de novo e aceite o pedido de administrador.", True)
             return False
-        self.say("HidHide instalado. Se o original não sumir, reinicie o Windows e ligue a opção de novo.")
+        self.say("HidHide instalado. É preciso reiniciar o Windows para ele começar a funcionar.")
+        if messagebox.askyesno(
+                "HidHide instalado",
+                "O HidHide foi instalado com sucesso.
+
+Para ele começar a ocultar o controle original é preciso "
+                "REINICIAR o Windows. A sua opção fica salva e passa a valer depois do reinício.
+
+"
+                "Reiniciar agora? (o PC reinicia em 30 segundos; salve seu trabalho. Para cancelar: shutdown /a)"):
+            import subprocess
+            subprocess.run(["shutdown", "/r", "/t", "30", "/c", "SDL2XInput: reiniciando para ativar o HidHide"],
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            self.say("Reiniciando em 30 segundos…")
         return True
 
     def on_hide_toggle(self):
@@ -385,7 +398,7 @@ class App(ctk.CTk):
         card.refresh_state()
         self._sync_chrome()
         if hidden:
-            self.say(f"{dev[2]}: convertendo · controle original oculto")
+            self.say(f"{dev[2]}: convertendo · original oculto (apps já abertos, como navegador ou Steam, precisam ser reabertos)")
         elif "Não consegui" not in self.status.cget("text"):
             self.say(f"{dev[2]}: convertendo → Xbox 360 virtual")
         if not self.looping:
