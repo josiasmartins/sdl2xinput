@@ -1,4 +1,5 @@
 """Integração com o HidHide (https://github.com/nefarius/HidHide) para ocultar o controle original."""
+import ctypes
 import json
 import os
 import re
@@ -7,6 +8,7 @@ import sys
 import tempfile
 import time
 import urllib.request
+from ctypes import wintypes
 
 NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 RELEASE_API = "https://api.github.com/repos/nefarius/HidHide/releases/latest"
@@ -115,15 +117,36 @@ last_exit_code = None
 last_log = ""
 
 
+class _SEI(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.DWORD), ("fMask", ctypes.c_ulong), ("hwnd", wintypes.HWND),
+                ("lpVerb", wintypes.LPCWSTR), ("lpFile", wintypes.LPCWSTR), ("lpParameters", wintypes.LPCWSTR),
+                ("lpDirectory", wintypes.LPCWSTR), ("nShow", ctypes.c_int), ("hInstApp", wintypes.HINSTANCE),
+                ("lpIDList", ctypes.c_void_p), ("lpClass", wintypes.LPCWSTR), ("hkeyClass", wintypes.HKEY),
+                ("dwHotKey", wintypes.DWORD), ("hIconOrMonitor", wintypes.HANDLE), ("hProcess", wintypes.HANDLE)]
+
+
 def _launch(path, args, progress, wait_msg):
-    """Executa path elevado (UAC) e espera terminar, mantendo a interface viva via progress()."""
-    arg = ("-ArgumentList " + ",".join(f"'{a}'" for a in args)) if args else ""
-    cmd = f"$p = Start-Process -LiteralPath '{path}' {arg} -Verb RunAs -Wait -PassThru; exit $p.ExitCode"
-    p = subprocess.Popen(["powershell", "-NoProfile", "-Command", cmd], creationflags=NOWIN)
-    while p.poll() is None:
+    """Executa path como administrador (UAC) via ShellExecuteEx e espera terminar.
+    Retorna (código_de_saída, erro_win32). Se o usuário recusar o UAC: (None, 1223)."""
+    k32, sh32 = ctypes.windll.kernel32, ctypes.windll.shell32
+    k32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    k32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    sei = _SEI()
+    sei.cbSize = ctypes.sizeof(sei)
+    sei.fMask = 0x40  # SEE_MASK_NOCLOSEPROCESS
+    sei.lpVerb, sei.lpFile, sei.lpParameters, sei.nShow = "runas", path, " ".join(args), 1
+    if not sh32.ShellExecuteExW(ctypes.byref(sei)):
+        return None, ctypes.GetLastError()
+    h = sei.hProcess
+    if not h:
+        return 0, 0
+    while k32.WaitForSingleObject(h, 200) == 0x102:  # WAIT_TIMEOUT
         progress(wait_msg)
-        time.sleep(0.2)
-    return p.returncode
+    code = wintypes.DWORD()
+    k32.GetExitCodeProcess(h, ctypes.byref(code))
+    k32.CloseHandle(h)
+    return code.value, 0
 
 
 def _wait_installed(seconds, progress, msg):
@@ -187,17 +210,19 @@ def download_and_install(progress=lambda m: None):
         raise RuntimeError("A assinatura do instalador do HidHide não pôde ser verificada. Abortado.")
     report.append("assinatura: válida (Nefarius Software Solutions)")
 
-    log1, log2 = os.path.join(d, "install-burn.log"), os.path.join(d, "install-msi.log")
+    log2 = os.path.join(d, "install-msi.log")
     steps = [
-        (["/passive", "/norestart", "/log", f'"{log1}"'], "Instalando HidHide… aceite o pedido de administrador do Windows"),
-        (["/exenoui", "/qn", "/norestart", "/L*v", f'"{log2}"'], "Tentando instalação silenciosa alternativa…"),
+        (["/exenoui", "/qn", "/norestart", "/L*v", f'"{log2}"'], "Instalando HidHide… aceite o pedido de administrador do Windows"),
         ([], "Siga o instalador do HidHide até o fim (Next → Install → Finish)"),
     ]
     ok = False
     for args, msg in steps:
-        last_exit_code = _launch(dest, args, progress, msg)
-        ok = _wait_installed(25, progress, "Finalizando a instalação do HidHide…")
-        report.append(f"passo {args or 'interativo'}: código {last_exit_code}, instalado={ok}")
+        last_exit_code, err = _launch(dest, args, progress, msg)
+        if err == 1223:
+            report.append("pedido de administrador (UAC) recusado, cancelado ou o instalador nao pode iniciar (erro 1223)")
+            break
+        ok = _wait_installed(20, progress, "Finalizando a instalação do HidHide…")
+        report.append(f"passo {args or 'interativo'}: código {last_exit_code}, erro win32 {err}, instalado={ok}")
         if ok:
             break
     logs = _read_logs(d)
@@ -205,5 +230,5 @@ def download_and_install(progress=lambda m: None):
     with open(os.path.join(d, "install-report.txt"), "w", encoding="utf-8") as f:
         f.write("\n".join(report) + "\n\n" + logs)
     if not ok:
-        last_log = " | ".join(report[-2:])[-250:] + f" · detalhes em {os.path.join(d, 'install-report.txt')}"
+        last_log = report[-1][-200:] + f" · detalhes: {os.path.join(d, 'install-report.txt')}"
     return ok
