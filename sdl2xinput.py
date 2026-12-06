@@ -25,17 +25,69 @@ from pygame._sdl2 import controller as sdl_ctrl
 VIGEM_URL = "https://github.com/nefarius/ViGEmBus/releases"
 
 
-def load_vigem():
+def _find_msi():
+    """Localiza o instalador MSI do ViGEmBus que acompanha o pacote vgamepad."""
+    arch = "x64" if sys.maxsize > 2**32 else "x86"
+    rel = os.path.join("vgamepad", "win", "vigem", "install", arch)
+    bases = [getattr(sys, "_MEIPASS", None)]
     try:
+        import importlib.util
+        spec = importlib.util.find_spec("vgamepad")
+        if spec and spec.submodule_search_locations:
+            bases.append(os.path.dirname(list(spec.submodule_search_locations)[0]))
+    except Exception:
+        pass
+    for base in filter(None, bases):
+        d = os.path.join(base, rel)
+        if os.path.isdir(d):
+            for f in os.listdir(d):
+                if f.lower().endswith(".msi"):
+                    return os.path.join(d, f)
+    return None
+
+
+def install_vigem():
+    """Instala o ViGEmBus pedindo elevação (UAC). Retorna True se o instalador terminou bem."""
+    import subprocess
+    msi = _find_msi()
+    if not msi:
+        return False
+    cmd = (f"$p = Start-Process msiexec -ArgumentList '/i','\"{msi}\"','/passive','/norestart' "
+           "-Verb RunAs -Wait -PassThru; exit $p.ExitCode")
+    try:
+        r = subprocess.run(["powershell", "-NoProfile", "-Command", cmd],
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except Exception:
+        return False
+    return r.returncode in (0, 3010)  # 3010 = instalado, precisa reiniciar
+
+
+def load_vigem(ask=None, notify=None):
+    """Importa o vgamepad; se o driver faltar, oferece instalar o ViGEmBus.
+    ask(msg)->bool pergunta ao usuário; notify(msg) mostra um aviso."""
+    ask = ask or (lambda m: input(m + " [s/N] ").strip().lower() in ("s", "sim", "y", "yes"))
+    notify = notify or print
+
+    def attempt():
         import vgamepad as vg
         return vg
+
+    try:
+        return attempt()
     except RuntimeError as e:
-        if "BUS_NOT_FOUND" in str(e):
-            raise SystemExit(
-                "Driver ViGEmBus não encontrado.\n"
-                f"Instale-o em {VIGEM_URL} (ViGEmBus_Setup), reinicie e tente de novo."
-            )
-        raise
+        if "BUS_NOT_FOUND" not in str(e):
+            raise
+    if not ask("O driver ViGEmBus (necessário para criar o controle Xbox virtual) "
+               "não está instalado.\nInstalar agora? (pede permissão de administrador)"):
+        raise SystemExit("ViGEmBus é obrigatório. Instale manualmente em " + VIGEM_URL)
+    if not install_vigem():
+        raise SystemExit("A instalação do ViGEmBus falhou ou foi cancelada.\n"
+                         "Instale manualmente em " + VIGEM_URL)
+    try:
+        return attempt()
+    except RuntimeError:
+        raise SystemExit("ViGEmBus instalado, mas é preciso REINICIAR o Windows. "
+                         "Reinicie e abra o programa de novo.")
 
 
 def hires_timer(on):
@@ -237,12 +289,14 @@ def run_gui():
     import tkinter as tk
     from tkinter import ttk, messagebox
 
+    boot = tk.Tk(); boot.withdraw()
     try:
-        vg = load_vigem()
+        vg = load_vigem(ask=lambda m: messagebox.askyesno("SDL2XInput", m))
     except SystemExit as e:
-        r = tk.Tk(); r.withdraw()
         messagebox.showerror("SDL2XInput", str(e))
+        boot.destroy()
         return
+    boot.destroy()
 
     Converter.init_sdl()
     hires_timer(True)

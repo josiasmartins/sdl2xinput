@@ -6,7 +6,7 @@ controle **Xbox 360 virtual (XInput)** no Windows, usando o driver ViGEmBus.
 ## Requisitos
 - Windows 10/11
 - Python 3.9+
-- Driver [ViGEmBus](https://github.com/nefarius/ViGEmBus/releases) instalado
+- Driver [ViGEmBus](https://github.com/nefarius/ViGEmBus/releases) (o programa oferece instalar automaticamente se faltar)
 
 ```powershell
 pip install -r requirements.txt
@@ -25,3 +25,4 @@ Opções: `--index`, `--deadzone`, `--swap-ab` (layout Nintendo), `--invert-ly`,
 - Controles reconhecidos pelo SDL usam o mapeamento automático; os demais usam um layout genérico
   (botões 0-9, primeiro hat como D-pad, eixos 0-5).
 - Usa timer de 1 ms do Windows (`timeBeginPeriod`) e polling de ~1 kHz.
+
