@@ -5,6 +5,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.request
 
 NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -111,10 +112,34 @@ def unhide(paths):
 
 
 last_exit_code = None
+last_log = ""
+
+
+def _launch(path, args, progress, wait_msg):
+    """Executa path elevado (UAC) e espera terminar, mantendo a interface viva via progress()."""
+    arg = ("-ArgumentList " + ",".join(f"'{a}'" for a in args)) if args else ""
+    cmd = f"$p = Start-Process -LiteralPath '{path}' {arg} -Verb RunAs -Wait -PassThru; exit $p.ExitCode"
+    p = subprocess.Popen(["powershell", "-NoProfile", "-Command", cmd], creationflags=NOWIN)
+    while p.poll() is None:
+        progress(wait_msg)
+        time.sleep(0.2)
+    return p.returncode
+
+
+def _wait_installed(seconds, progress, msg):
+    end = time.time() + seconds
+    while time.time() < end:
+        if is_installed():
+            return True
+        progress(msg)
+        time.sleep(0.5)
+    return is_installed()
 
 
 def download_and_install(progress=lambda m: None):
-    """Baixa o instalador oficial do HidHide, verifica a assinatura e executa (pede UAC)."""
+    """Baixa o instalador oficial do HidHide, verifica a assinatura e instala.
+    Tenta o modo silencioso; se o HidHide não aparecer, abre o instalador normal."""
+    global last_exit_code, last_log
     progress("Consultando a versão mais recente do HidHide…")
     req = urllib.request.Request(RELEASE_API, headers={"User-Agent": "sdl2xinput"})
     with urllib.request.urlopen(req, timeout=20) as r:
@@ -135,11 +160,21 @@ def download_and_install(progress=lambda m: None):
     if sig.stdout.strip() != "OK":
         raise RuntimeError("A assinatura do instalador do HidHide não pôde ser verificada. Abortado.")
 
-    progress("Instalando HidHide (siga o instalador)…")
-    global last_exit_code
-    r = subprocess.run(
-        ["powershell", "-NoProfile", "-Command",
-         f"$p = Start-Process -LiteralPath '{dest}' -Verb RunAs -Wait -PassThru; exit $p.ExitCode"],
-        creationflags=NOWIN)
-    last_exit_code = r.returncode
-    return is_installed()
+    log = os.path.join(os.path.dirname(dest), "install.log")
+    # 1) silencioso (aceite o pedido de administrador do Windows)
+    last_exit_code = _launch(dest, ["/exenoui", "/qn", "/norestart", "/L*v", f'"{log}"'], progress,
+                             "Instalando HidHide… aceite o pedido de administrador do Windows")
+    if not _wait_installed(40, progress, "Finalizando a instalação do HidHide…"):
+        # 2) instalador normal, visível
+        last_exit_code = _launch(dest, [], progress,
+                                 "Siga o instalador do HidHide até o fim (Next → Install → Finish)")
+        _wait_installed(30, progress, "Finalizando a instalação do HidHide…")
+    ok = is_installed()
+    if not ok and os.path.isfile(log):
+        try:
+            with open(log, "rb") as f:
+                txt = f.read().decode("utf-16", errors="ignore") or ""
+            last_log = " | ".join(l.strip() for l in txt.splitlines() if "error" in l.lower() or "return value 3" in l.lower())[-300:]
+        except Exception:
+            pass
+    return ok

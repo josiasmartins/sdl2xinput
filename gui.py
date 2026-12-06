@@ -287,17 +287,20 @@ class App(ctk.CTk):
                 "Baixar o instalador oficial do GitHub e instalar agora?\n"
                 "(pede permissão de administrador; pode ser preciso reiniciar o Windows)"):
             return False
+        def prog(m):
+            self.say(m)
+            self.update()
         try:
-            ok = hidhide.download_and_install(self.say)
+            ok = hidhide.download_and_install(prog)
         except Exception as e:
             self.say(f"Falha ao instalar o HidHide: {e}", True)
             return False
         if not ok:
-            self.say(f"HidHide não foi encontrado após a instalação (código {hidhide.last_exit_code}). Instale-o manualmente em "
-                     "github.com/nefarius/HidHide/releases, reinicie o Windows e ligue a opção de novo.", True)
+            extra = f" Log: {hidhide.last_log}" if hidhide.last_log else ""
+            self.say(f"O HidHide não foi instalado (código {hidhide.last_exit_code}).{extra} "
+                     "Tente de novo e aceite o pedido de administrador.", True)
             return False
-        messagebox.showinfo("HidHide instalado",
-                            "HidHide instalado. Se o Windows pediu, reinicie o computador antes de usar a opção de ocultar.")
+        self.say("HidHide instalado. Se o original não sumir, reinicie o Windows e ligue a opção de novo.")
         return True
 
     def on_hide_toggle(self):
