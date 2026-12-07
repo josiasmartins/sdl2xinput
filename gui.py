@@ -1,4 +1,5 @@
 """Interface gráfica moderna (customtkinter) do SDL2XInput, com suporte a vários controles."""
+import json
 import os
 import sys
 import time
@@ -26,6 +27,28 @@ BTN_NAMES = [("A", "XUSB_GAMEPAD_A"), ("B", "XUSB_GAMEPAD_B"), ("X", "XUSB_GAMEP
 def resource(rel):
     base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
     return os.path.join(base, rel)
+
+
+def config_path():
+    return os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "SDL2XInput", "config.json")
+
+
+def load_config():
+    try:
+        with open(config_path(), encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_config(data):
+    try:
+        os.makedirs(os.path.dirname(config_path()), exist_ok=True)
+        with open(config_path(), "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+    except OSError:
+        pass
 
 
 def device_keys(devs):
@@ -152,7 +175,10 @@ class App(ctk.CTk):
             pass
         self.vg = vg
         self.cards = []
-        self.hide_refs = {}
+        self.hidden_all = set()   # tudo que ocultamos (inclusive de controles desconectados aguardando voltar)
+        self.cfg = load_config()
+        self.remembered = {tuple(k) for k in self.cfg.get("remembered", [])}  # controles já usados
+        self.paused = set()       # desconectados no botão: não reconectar até serem plugados de novo
         self.looping = False
         self._busy = False
         self._last_ui = 0.0
@@ -167,8 +193,9 @@ class App(ctk.CTk):
         self.status.pack(pady=(4, 12))
 
         self.protocol("WM_DELETE_WINDOW", self.on_close)
+        self._restore_options()
         self.rebuild()
-        self.after(2000, self.watch)
+        self.after(500, self.watch)
 
     # ---------------- layout ----------------
     def _header(self):
@@ -198,7 +225,7 @@ class App(ctk.CTk):
                      font=ctk.CTkFont("Segoe UI", 11, "bold")).pack(side="left")
         ctk.CTkButton(head, text="↻  Atualizar", width=96, height=28, fg_color=CARD2, hover_color="#2a2f3a",
                       font=ctk.CTkFont("Segoe UI", 12), command=lambda: self.rebuild(rescan=True)).pack(side="right")
-        self.list = ctk.CTkScrollableFrame(c, fg_color="transparent", height=240)
+        self.list = ctk.CTkScrollableFrame(c, fg_color="transparent", height=200)
         self.list.pack(fill="both", expand=True, padx=6, pady=(2, 10))
 
     def _options_card(self):
@@ -227,6 +254,31 @@ class App(ctk.CTk):
         self.sw_ily = sw("Inverter eixo Y esquerdo")
         self.sw_iry = sw("Inverter eixo Y direito")
         self.sw_hide = sw("Ocultar o controle original (usa HidHide)", self.on_hide_toggle)
+        self.sw_auto = sw("Reconectar automaticamente controles já usados", self.on_auto_toggle)
+
+    # ---------------- configuração salva ----------------
+    def _restore_options(self):
+        for s, name, default in ((self.sw_swap, "swap", False), (self.sw_ily, "invert_ly", False),
+                                 (self.sw_iry, "invert_ry", False), (self.sw_hide, "hide", False),
+                                 (self.sw_auto, "auto", True)):
+            if self.cfg.get(name, default):
+                s.select()
+        dz = self.cfg.get("deadzone", 0.08)
+        self.dz.set(dz)
+        self.dz_lbl.configure(text=f"{dz*100:.0f}%")
+
+    def save(self):
+        self.cfg = {"remembered": sorted((list(k) for k in self.remembered), key=repr),
+                    "swap": bool(self.sw_swap.get()), "invert_ly": bool(self.sw_ily.get()),
+                    "invert_ry": bool(self.sw_iry.get()), "hide": bool(self.sw_hide.get()),
+                    "auto": bool(self.sw_auto.get()), "deadzone": round(self.dz.get(), 3)}
+        save_config(self.cfg)
+
+    def on_auto_toggle(self):
+        if not self.sw_auto.get():
+            self._release_hidden(list(self.hidden_all))  # devolve os que aguardavam reconexão
+        self.paused.clear()
+        self.save()
 
     # ---------------- estado ----------------
     def say(self, msg, err=False):
@@ -259,7 +311,9 @@ class App(ctk.CTk):
             self.cards.append(card)
         for o in old.values():  # controle sumiu enquanto convertia
             if o.conv:
-                self._teardown(o)
+                self._teardown(o, keep_hidden=bool(self.sw_auto.get()))
+        if not self.active():
+            hires_timer(False)
         if not self.cards:
             ctk.CTkLabel(self.list, text="Nenhum controle encontrado.\nConecte um e clique em Atualizar.",
                          text_color=MUTED, font=ctk.CTkFont("Segoe UI", 12)).pack(pady=30)
@@ -269,14 +323,25 @@ class App(ctk.CTk):
         self.say(f"{len(self.cards)} controle(s) encontrado(s)")
 
     def watch(self):
-        """Detecta controles plugados/desplugados sem interromper as conversões."""
+        """Detecta controles plugados/desplugados e reconecta os já usados."""
         try:
-            sig = [k for k, _ in device_keys(Converter.list_devices(rescan=False))]
-            if sig != self._sig:
-                self.rebuild()
-        except Exception:
-            pass
-        self.after(2000, self.watch)
+            if not self._busy:
+                sig = [k for k, _ in device_keys(Converter.list_devices(rescan=False))]
+                if sig != self._sig:
+                    self.rebuild()
+                self.paused &= set(sig)  # saiu e voltou: pode reconectar
+                self.auto_connect()
+        except Exception as e:
+            self.say(f"Erro ao verificar controles: {e}", True)
+        self.after(1000, self.watch)
+
+    def auto_connect(self):
+        if not self.sw_auto.get():
+            return
+        for card in list(self.cards):
+            if not card.conv and card.key in self.remembered and card.key not in self.paused:
+                if not self.start_card(card, auto=True):
+                    self.paused.add(card.key)  # falhou: não insistir até plugar de novo
 
     # ---------------- HidHide ----------------
     def _ensure_hidhide(self):
@@ -324,6 +389,11 @@ class App(ctk.CTk):
         if want and not self._ensure_hidhide():
             self.sw_hide.deselect()
             return
+        self.save()
+        if not want:  # inclui os controles desconectados que ficaram ocultos aguardando voltar
+            for card in self.active():
+                card.hidden = []
+            self._release_hidden(list(self.hidden_all))
         if not self.active():
             self.say("Ocultar o original: será aplicado ao conectar." if want else "")
             return
@@ -335,30 +405,25 @@ class App(ctk.CTk):
                 except Exception as e:
                     self.say(f"Não foi possível ocultar o original: {e}", True)
                     continue
-                for p in paths:
-                    self.hide_refs[p] = self.hide_refs.get(p, 0) + 1
+                self.hidden_all.update(paths)
                 card.hidden = paths
                 missing |= not paths
-            elif not want and card.hidden:
-                paths, card.hidden = card.hidden, []
-                self._release_hidden(paths)
         if want and missing:
             self.say("O HidHide não encontrou o controle (reinicie o Windows se acabou de instalar o HidHide).", True)
         else:
             self.say("Controle original oculto" if want else "Controle original visível de novo")
 
     def _release_hidden(self, paths):
-        free = []
-        for p in paths:
-            self.hide_refs[p] = self.hide_refs.get(p, 1) - 1
-            if self.hide_refs[p] <= 0:
-                self.hide_refs.pop(p, None)
-                free.append(p)
+        """Volta a mostrar os dispositivos que nenhum controle ativo ainda precisa ocultar."""
+        in_use = {p for c in self.active() for p in c.hidden}
+        free = [p for p in paths if p not in in_use]
         if free:
             hidhide.unhide(free)
+            self.hidden_all.difference_update(free)
 
     # ---------------- iniciar / parar ----------------
-    def start_card(self, card):
+    def start_card(self, card, auto=False):
+        """auto=True: reconexão automática (sem perguntas nem caixas de erro)."""
         if self._busy:
             return False
         devs = Converter.list_devices(rescan=not self.active())
@@ -368,17 +433,16 @@ class App(ctk.CTk):
             return False
         hidden = []
         if self.sw_hide.get():
-            if self._ensure_hidhide():
+            if hidhide.is_installed() if auto else self._ensure_hidhide():
                 try:
                     hidden = hidhide.hide(dev[3], dev[4], sys.executable)
                 except Exception as e:
                     self.say(f"Não foi possível ocultar o original: {e}", True)
-                for p in hidden:
-                    self.hide_refs[p] = self.hide_refs.get(p, 0) + 1
+                self.hidden_all.update(hidden)
                 if not hidden:
                     self.say("Não consegui ocultar o original (reinicie o Windows se acabou de instalar o HidHide). "
                              "Convertendo mesmo assim.", True)
-            else:
+            elif not auto:
                 self.sw_hide.deselect()
         conv = Converter(self.vg)
         try:
@@ -386,9 +450,15 @@ class App(ctk.CTk):
             conv.start()
         except Exception as e:
             self._release_hidden(hidden)
-            messagebox.showerror("SDL2XInput", str(e))
+            if auto:
+                self.say(f"{dev[2]}: falha na reconexão automática ({e})", True)
+            else:
+                messagebox.showerror("SDL2XInput", str(e))
             return False
         card.dev, card.conv, card.hidden = dev, conv, hidden
+        self.remembered.add(card.key)
+        self.paused.discard(card.key)
+        self.save()
         if not self.active() or len(self.active()) == 1:
             hires_timer(True)
         card.refresh_state()
@@ -402,7 +472,8 @@ class App(ctk.CTk):
             self.loop()
         return True
 
-    def _teardown(self, card):
+    def _teardown(self, card, keep_hidden=False):
+        """keep_hidden: controle sumiu e vai ser reconectado; mantê-lo oculto evita que outros apps o abram."""
         conv, hidden = card.conv, card.hidden
         card.conv, card.hidden = None, []
         try:
@@ -410,12 +481,16 @@ class App(ctk.CTk):
             conv.close_source()
         except Exception:
             pass
-        self._release_hidden(hidden)
+        if not keep_hidden:
+            self._release_hidden(hidden)
 
-    def stop_card(self, card, msg=None):
+    def stop_card(self, card, msg=None, lost=False):
+        """lost=True: o controle caiu (não foi o usuário que pediu para desconectar)."""
         if not card.conv:
             return
-        self._teardown(card)
+        if not lost:
+            self.paused.add(card.key)
+        self._teardown(card, keep_hidden=lost and bool(self.sw_auto.get()))
         if not self.active():
             hires_timer(False)
         try:
@@ -442,15 +517,17 @@ class App(ctk.CTk):
             try:
                 s = c.poll()
             except Exception as e:
-                self.stop_card(card, f"{card.dev[2]}: parado ({e})")
+                self.stop_card(card, f"{card.dev[2]}: parado ({e})", lost=True)
                 continue
             if ui and s:
                 card.update_live(s)
         self.after(1, self.loop)
 
     def on_close(self):
+        self.save()
         for c in list(self.active()):
             self._teardown(c)
+        self._release_hidden(list(self.hidden_all))
         hires_timer(False)
         self.destroy()
 
