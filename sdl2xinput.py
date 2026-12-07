@@ -22,7 +22,7 @@ os.environ.setdefault("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1")  # funciona m
 import pygame
 from pygame._sdl2 import controller as sdl_ctrl
 
-__version__ = "1.2.7"
+__version__ = "1.2.8"
 VIGEM_URL = "https://github.com/nefarius/ViGEmBus/releases"
 
 

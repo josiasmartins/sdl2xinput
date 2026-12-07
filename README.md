@@ -20,6 +20,12 @@ Each detected controller has its own card with its own **Connect / Disconnect** 
 exactly which controllers to convert. Options (dead zone, A/B and X/Y swap, Y-axis inversion, hide original) apply to all controllers.
 Controllers plugged in or unplugged while the app is running are detected automatically.
 
+## Auto-reconnect
+
+Controllers you have connected before are connected again automatically when they are plugged back in
+(or when the app starts). Pressing **Disconnect** keeps a controller off until you unplug and replug it.
+You can turn this off in the options. Settings are saved in `%LOCALAPPDATA%/SDL2XInput/config.json`.
+
 ## Running from source
 
 ```powershell
