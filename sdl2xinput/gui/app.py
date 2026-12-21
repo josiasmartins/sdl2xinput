@@ -1,169 +1,24 @@
-"""Interface gráfica moderna (customtkinter) do SDL2XInput, com suporte a vários controles."""
-import json
-import os
-import sys
+"""Janela principal: um cartão por controle, opções globais, reconexão automática e ocultação do original."""
 import time
-import tkinter as tk
-from tkinter import messagebox
 
 import customtkinter as ctk
 from PIL import Image
 
-import hidhide
-from sdl2xinput import Converter, __version__, hires_timer, load_vigem
+from .. import __version__, debuglog
+from ..config import load_config, save_config
+from ..converter import Converter, Options
+from ..devices import device_keys
+from ..sources import DeviceLost
+from ..winutil import hires_timer
+from .theme import ACCENT, ACCENT_H, BG, CARD, CARD2, DANGER, MUTED, TEXT, resource
+from .widgets import DeviceCard
 
-BG, CARD, CARD2 = "#0e1015", "#171a21", "#20242d"
-ACCENT, ACCENT_H = "#22c55e", "#16a34a"
-TEXT, MUTED, DANGER = "#e8eaef", "#8b93a1", "#ef4444"
-
-BTN_NAMES = [("A", "XUSB_GAMEPAD_A"), ("B", "XUSB_GAMEPAD_B"), ("X", "XUSB_GAMEPAD_X"), ("Y", "XUSB_GAMEPAD_Y"),
-             ("LB", "XUSB_GAMEPAD_LEFT_SHOULDER"), ("RB", "XUSB_GAMEPAD_RIGHT_SHOULDER"),
-             ("LS", "XUSB_GAMEPAD_LEFT_THUMB"), ("RS", "XUSB_GAMEPAD_RIGHT_THUMB"),
-             ("Back", "XUSB_GAMEPAD_BACK"), ("Start", "XUSB_GAMEPAD_START"), ("Guide", "XUSB_GAMEPAD_GUIDE"),
-             ("↑", "XUSB_GAMEPAD_DPAD_UP"), ("↓", "XUSB_GAMEPAD_DPAD_DOWN"),
-             ("←", "XUSB_GAMEPAD_DPAD_LEFT"), ("→", "XUSB_GAMEPAD_DPAD_RIGHT")]
-
-
-def resource(rel):
-    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
-    return os.path.join(base, rel)
-
-
-def config_path():
-    return os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "SDL2XInput", "config.json")
-
-
-def load_config():
-    try:
-        with open(config_path(), encoding="utf-8") as f:
-            data = json.load(f)
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-
-def save_config(data):
-    try:
-        os.makedirs(os.path.dirname(config_path()), exist_ok=True)
-        with open(config_path(), "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
-    except OSError:
-        pass
-
-
-def device_keys(devs):
-    """Chave estável por controle: (vid, pid, nome, n-ésima ocorrência). Os índices SDL mudam ao plugar/desplugar."""
-    seen, out = {}, []
-    for d in devs:
-        base = (d[3], d[4], d[2])
-        n = seen.get(base, 0)
-        seen[base] = n + 1
-        out.append((base + (n,), d))
-    return out
-
-
-class StickView(tk.Canvas):
-    def __init__(self, master, label, size=76, bg=CARD):
-        super().__init__(master, width=size, height=size, bg=bg, highlightthickness=0)
-        self.size = size
-        c = size / 2
-        self.create_oval(3, 3, size - 3, size - 3, outline="#343a47", width=2)
-        self.create_line(c, 8, c, size - 8, fill="#2b303b")
-        self.create_line(8, c, size - 8, c, fill="#2b303b")
-        self.dot = self.create_oval(c - 7, c - 7, c + 7, c + 7, fill=ACCENT, outline="")
-        self.create_text(c, size - 1, text=label, fill=MUTED, font=("Segoe UI", 7), anchor="s")
-
-    def set(self, x, y):  # x,y em int16; y positivo = cima
-        c, r = self.size / 2, self.size / 2 - 12
-        px, py = c + x / 32767 * r, c - y / 32767 * r
-        self.coords(self.dot, px - 7, py - 7, px + 7, py + 7)
-
-
-class DeviceCard(ctk.CTkFrame):
-    """Um controle de entrada: liga/desliga a conversão e mostra o estado ao vivo."""
-
-    def __init__(self, master, app, key, dev):
-        super().__init__(master, fg_color=CARD2, corner_radius=12)
-        self.app, self.key, self.dev = app, key, dev
-        self.conv, self.hidden = None, []
-        self._last_btn = None
-
-        top = ctk.CTkFrame(self, fg_color="transparent")
-        top.pack(fill="x", padx=14, pady=(10, 2))
-        t = ctk.CTkFrame(top, fg_color="transparent")
-        t.pack(side="left", fill="x", expand=True)
-        ctk.CTkLabel(t, text=dev[2], text_color=TEXT, anchor="w",
-                     font=ctk.CTkFont("Segoe UI", 13, "bold")).pack(anchor="w")
-        self.sub = ctk.CTkLabel(t, text=self._sub(), text_color=MUTED, anchor="w",
-                                font=ctk.CTkFont("Segoe UI", 11))
-        self.sub.pack(anchor="w")
-        self.switch = ctk.CTkButton(top, text="Conectar", width=108, height=34, corner_radius=10,
-                                    font=ctk.CTkFont("Segoe UI", 13, "bold"), command=self._on_switch)
-        self.switch.pack(side="right")
-        self._style_btn()
-
-        live = ctk.CTkFrame(self, fg_color="transparent")
-        live.pack(fill="x", padx=14, pady=(4, 10))
-        self.ls = StickView(live, "L", bg=CARD2)
-        self.ls.pack(side="left")
-        mid = ctk.CTkFrame(live, fg_color="transparent")
-        mid.pack(side="left", fill="x", expand=True, padx=10)
-        self.lt = self._bar(mid, "LT")
-        self.rt = self._bar(mid, "RT")
-        self.btn_lbl = ctk.CTkLabel(mid, text="—", text_color=MUTED, anchor="w", wraplength=150,
-                                    font=ctk.CTkFont("Segoe UI", 11, "bold"))
-        self.btn_lbl.pack(anchor="w", pady=(4, 0))
-        self.rs = StickView(live, "R", bg=CARD2)
-        self.rs.pack(side="right")
-
-    def _sub(self):
-        return "Entrada " + self.dev[1].split("[")[-1].rstrip("]") + (" · convertendo → Xbox 360 virtual" if self.conv else "")
-
-    def _bar(self, master, label):
-        f = ctk.CTkFrame(master, fg_color="transparent")
-        f.pack(fill="x", pady=3)
-        ctk.CTkLabel(f, text=label, text_color=MUTED, width=24, font=ctk.CTkFont("Segoe UI", 10, "bold")).pack(side="left")
-        bar = ctk.CTkProgressBar(f, height=8, progress_color=ACCENT, fg_color=BG)
-        bar.set(0)
-        bar.pack(side="left", fill="x", expand=True, padx=(4, 0))
-        return bar
-
-    def _style_btn(self):
-        if self.conv:
-            self.switch.configure(text="Desconectar", fg_color=DANGER, hover_color="#dc2626", text_color="white")
-        else:
-            self.switch.configure(text="Conectar", fg_color=ACCENT, hover_color=ACCENT_H, text_color="#04150a")
-
-    def _on_switch(self):
-        if self.conv:
-            self.app.stop_card(self)
-        else:
-            self.app.start_card(self)
-
-    def refresh_state(self):
-        self.sub.configure(text=self._sub())
-        self._style_btn()
-        if not self.conv:
-            self.ls.set(0, 0); self.rs.set(0, 0)
-            self.lt.set(0); self.rt.set(0)
-            self.btn_lbl.configure(text="—", text_color=MUTED)
-            self._last_btn = None
-
-    def update_live(self, s):
-        self.ls.set(s["lx"], s["ly"])
-        self.rs.set(s["rx"], s["ry"])
-        self.lt.set(s["lt"] / 255)
-        self.rt.set(s["rt"] / 255)
-        B = self.conv.B
-        active = {int(b) for b in s["buttons"]}
-        names = " ".join(n for n, attr in BTN_NAMES if int(getattr(B, attr)) in active)
-        if names != self._last_btn:
-            self._last_btn = names
-            self.btn_lbl.configure(text=names or "—", text_color=ACCENT if names else MUTED)
+WATCH_MS = 1000   # de quanto em quanto tempo procura controles novos/sumidos e reconecta
+UI_REFRESH_S = 0.033
 
 
 class App(ctk.CTk):
-    def __init__(self, vg):
+    def __init__(self, backend, vg):
         super().__init__(fg_color=BG)
         ctk.set_appearance_mode("dark")
         self.title(f"SDL2XInput {__version__}")
@@ -173,21 +28,23 @@ class App(ctk.CTk):
             self.after(200, lambda: self.iconbitmap(resource("assets/icon.ico")))
         except Exception:
             pass
-        self.vg = vg
+
+        self.be, self.vg = backend, vg
+        self.hh, self.dialogs = backend.hidhide, backend.dialogs
+        self.options = Options()
         self.cards = []
         self.hidden_all = set()   # tudo que ocultamos (inclusive de controles desconectados aguardando voltar)
         self.cfg = load_config()
         self.remembered = {tuple(k) for k in self.cfg.get("remembered", [])}  # controles já usados
         self.paused = set()       # desconectados no botão: não reconectar até serem plugados de novo
         self.looping = False
-        self._busy = False
+        self._busy = False        # instalando o HidHide: ignora cliques
         self._last_ui = 0.0
         self._sig = None
 
         self._header()
         self._devices_card()
         self._options_card()
-
         self.status = ctk.CTkLabel(self, text="", text_color=MUTED, font=ctk.CTkFont("Segoe UI", 12),
                                    wraplength=500, justify="center")
         self.status.pack(pady=(4, 12))
@@ -241,7 +98,7 @@ class App(ctk.CTk):
         self.dz_lbl = ctk.CTkLabel(r, text="8%", text_color=MUTED, width=40)
         self.dz_lbl.pack(side="right")
         self.dz = ctk.CTkSlider(r, from_=0, to=0.5, width=240, progress_color=ACCENT, button_color=ACCENT,
-                                button_hover_color=ACCENT_H, command=lambda v: self.dz_lbl.configure(text=f"{v*100:.0f}%"))
+                                button_hover_color=ACCENT_H, command=self.set_deadzone)
         self.dz.set(0.08)
         self.dz.pack(side="right", padx=8)
 
@@ -263,9 +120,7 @@ class App(ctk.CTk):
                                  (self.sw_auto, "auto", True)):
             if self.cfg.get(name, default):
                 s.select()
-        dz = self.cfg.get("deadzone", 0.08)
-        self.dz.set(dz)
-        self.dz_lbl.configure(text=f"{dz*100:.0f}%")
+        self.set_deadzone(self.cfg.get("deadzone", 0.08))
 
     def save(self):
         self.cfg = {"remembered": sorted((list(k) for k in self.remembered), key=repr),
@@ -273,6 +128,10 @@ class App(ctk.CTk):
                     "invert_ry": bool(self.sw_iry.get()), "hide": bool(self.sw_hide.get()),
                     "auto": bool(self.sw_auto.get()), "deadzone": round(self.dz.get(), 3)}
         save_config(self.cfg)
+
+    def set_deadzone(self, v):
+        self.dz.set(v)
+        self.dz_lbl.configure(text=f"{self.dz.get()*100:.0f}%")
 
     def on_auto_toggle(self):
         if not self.sw_auto.get():
@@ -288,6 +147,15 @@ class App(ctk.CTk):
     def active(self):
         return [c for c in self.cards if c.conv]
 
+    def snapshot(self):
+        """Resumo do estado atual (usado pelo log dos testes)."""
+        return {"cards": [c.dev.name for c in self.cards], "active": [c.dev.name for c in self.active()],
+                "hidden": sorted(self.hidden_all), "hide": bool(self.sw_hide.get()),
+                "auto": bool(self.sw_auto.get()), "paused": sorted(k[2] for k in self.paused),
+                "swap": bool(self.sw_swap.get()), "invert_ly": bool(self.sw_ily.get()),
+                "invert_ry": bool(self.sw_iry.get()), "deadzone": round(self.dz.get(), 3),
+                "pill": self.pill.cget("text").strip(), "status": self.status.cget("text")}
+
     def _sync_chrome(self):
         n = len(self.active())
         self.pill.configure(text=f"  ● {n} ativo(s)  " if n else "  ● Parado  ",
@@ -299,7 +167,7 @@ class App(ctk.CTk):
         for c in self.cards:
             c.destroy()
         self.cards = []
-        devs = Converter.list_devices(rescan=rescan and not any(c.conv for c in old.values()))
+        devs = self.be.list_devices(rescan=rescan and not any(c.conv for c in old.values()))
         keyed = device_keys(devs)
         for key, dev in keyed:
             card = DeviceCard(self.list, self, key, dev)
@@ -312,12 +180,12 @@ class App(ctk.CTk):
         for o in old.values():  # controle sumiu enquanto convertia
             if o.conv:
                 self._teardown(o, keep_hidden=bool(self.sw_auto.get()))
+                debuglog.log(f"event lost {o.dev.name}")
         if not self.active():
             hires_timer(False)
         if not self.cards:
             ctk.CTkLabel(self.list, text="Nenhum controle encontrado.\nConecte um e clique em Atualizar.",
                          text_color=MUTED, font=ctk.CTkFont("Segoe UI", 12)).pack(pady=30)
-            self._empty = self.list.winfo_children()[-1]
         self._sig = [k for k, _ in keyed]
         self._sync_chrome()
         self.say(f"{len(self.cards)} controle(s) encontrado(s)")
@@ -326,58 +194,58 @@ class App(ctk.CTk):
         """Detecta controles plugados/desplugados e reconecta os já usados."""
         try:
             if not self._busy:
-                sig = [k for k, _ in device_keys(Converter.list_devices(rescan=False))]
+                sig = [k for k, _ in device_keys(self.be.list_devices(rescan=False))]
                 if sig != self._sig:
                     self.rebuild()
                 self.paused &= set(sig)  # saiu e voltou: pode reconectar
                 self.auto_connect()
         except Exception as e:
             self.say(f"Erro ao verificar controles: {e}", True)
-        self.after(1000, self.watch)
+        self.after(WATCH_MS, self.watch)
 
     def auto_connect(self):
         if not self.sw_auto.get():
             return
         for card in list(self.cards):
             if not card.conv and card.key in self.remembered and card.key not in self.paused:
+                debuglog.log(f"event auto-connect {card.dev.name}")
                 if not self.start_card(card, auto=True):
                     self.paused.add(card.key)  # falhou: não insistir até plugar de novo
 
     # ---------------- HidHide ----------------
     def _ensure_hidhide(self):
-        if hidhide.is_installed():
+        if self.hh.is_installed():
             return True
-        if not messagebox.askyesno(
+        if not self.dialogs.ask(
                 "Ocultar controle original",
                 "Para ocultar o controle original é necessário o driver HidHide (do mesmo autor do ViGEmBus).\n\n"
                 "Baixar o instalador oficial do GitHub e instalar agora?\n"
                 "(pede permissão de administrador; pode ser preciso reiniciar o Windows)"):
             return False
+
         def prog(m):
             self.say(m)
             self.update()
         self._busy = True
         try:
-            ok = hidhide.download_and_install(prog)
+            ok = self.hh.download_and_install(prog)
         except Exception as e:
             self.say(f"Falha ao instalar o HidHide: {e}", True)
             return False
         finally:
             self._busy = False
         if not ok:
-            extra = f" Log: {hidhide.last_log}" if hidhide.last_log else ""
-            self.say(f"O HidHide não foi instalado (código {hidhide.last_exit_code}).{extra} "
+            extra = f" Log: {self.hh.last_log}" if self.hh.last_log else ""
+            self.say(f"O HidHide não foi instalado (código {self.hh.last_exit_code}).{extra} "
                      "Tente de novo e aceite o pedido de administrador.", True)
             return False
         self.say("HidHide instalado. É preciso reiniciar o Windows para ele começar a funcionar.")
-        if messagebox.askyesno(
+        if self.dialogs.ask(
                 "HidHide instalado",
                 "O HidHide foi instalado com sucesso.\n\nPara ele começar a ocultar o controle original é preciso "
                 "REINICIAR o Windows. A sua opção fica salva e passa a valer depois do reinício.\n\n"
                 "Reiniciar agora? (o PC reinicia em 30 segundos; salve seu trabalho. Para cancelar: shutdown /a)"):
-            import subprocess
-            subprocess.run(["shutdown", "/r", "/t", "30", "/c", "SDL2XInput: reiniciando para ativar o HidHide"],
-                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            self.be.restart_windows(30)
             self.say("Reiniciando em 30 segundos…")
         return True
 
@@ -401,7 +269,7 @@ class App(ctk.CTk):
         for card in self.active():
             if want and not card.hidden:
                 try:
-                    paths = hidhide.hide(card.dev[3], card.dev[4], sys.executable)
+                    paths = self.hh.hide(card.dev.vid, card.dev.pid, self.be.app_path())
                 except Exception as e:
                     self.say(f"Não foi possível ocultar o original: {e}", True)
                     continue
@@ -418,24 +286,25 @@ class App(ctk.CTk):
         in_use = {p for c in self.active() for p in c.hidden}
         free = [p for p in paths if p not in in_use]
         if free:
-            hidhide.unhide(free)
+            self.hh.unhide(free)
             self.hidden_all.difference_update(free)
+            debuglog.log(f"event unhide {len(free)}")
 
-    # ---------------- iniciar / parar ----------------
+    # ---------------- conectar / desconectar ----------------
     def start_card(self, card, auto=False):
         """auto=True: reconexão automática (sem perguntas nem caixas de erro)."""
         if self._busy:
             return False
-        devs = Converter.list_devices(rescan=not self.active())
+        devs = self.be.list_devices(rescan=not self.active())
         dev = dict(device_keys(devs)).get(card.key)
         if not dev:
             self.say("Controle não encontrado. Clique em Atualizar.", True)
             return False
         hidden = []
         if self.sw_hide.get():
-            if hidhide.is_installed() if auto else self._ensure_hidhide():
+            if self.hh.is_installed() if auto else self._ensure_hidhide():
                 try:
-                    hidden = hidhide.hide(dev[3], dev[4], sys.executable)
+                    hidden = self.hh.hide(dev.vid, dev.pid, self.be.app_path())
                 except Exception as e:
                     self.say(f"Não foi possível ocultar o original: {e}", True)
                 self.hidden_all.update(hidden)
@@ -444,29 +313,29 @@ class App(ctk.CTk):
                              "Convertendo mesmo assim.", True)
             elif not auto:
                 self.sw_hide.deselect()
-        conv = Converter(self.vg)
         try:
-            conv.open(dev[0])
+            conv = Converter(self.vg, self.be.open_source(dev), self.options)
             conv.start()
         except Exception as e:
             self._release_hidden(hidden)
             if auto:
-                self.say(f"{dev[2]}: falha na reconexão automática ({e})", True)
+                self.say(f"{dev.name}: falha na reconexão automática ({e})", True)
             else:
-                messagebox.showerror("SDL2XInput", str(e))
+                self.dialogs.error("SDL2XInput", str(e))
             return False
         card.dev, card.conv, card.hidden = dev, conv, hidden
         self.remembered.add(card.key)
         self.paused.discard(card.key)
         self.save()
-        if not self.active() or len(self.active()) == 1:
+        if len(self.active()) == 1:
             hires_timer(True)
         card.refresh_state()
         self._sync_chrome()
+        debuglog.log(f"event connect {dev.name} hidden={len(hidden)}")
         if hidden:
-            self.say(f"{dev[2]}: convertendo · original oculto (apps já abertos, como navegador ou Steam, precisam ser reabertos)")
+            self.say(f"{dev.name}: convertendo · original oculto (apps já abertos, como navegador ou Steam, precisam ser reabertos)")
         elif "Não consegui" not in self.status.cget("text"):
-            self.say(f"{dev[2]}: convertendo → Xbox 360 virtual")
+            self.say(f"{dev.name}: convertendo → Xbox 360 virtual")
         if not self.looping:
             self.looping = True
             self.loop()
@@ -478,7 +347,6 @@ class App(ctk.CTk):
         card.conv, card.hidden = None, []
         try:
             conv.stop()
-            conv.close_source()
         except Exception:
             pass
         if not keep_hidden:
@@ -498,29 +366,32 @@ class App(ctk.CTk):
         except Exception:
             pass
         self._sync_chrome()
-        self.say(msg or f"{card.dev[2]}: parado")
+        debuglog.log(f"event {'lost' if lost else 'disconnect'} {card.dev.name}")
+        self.say(msg or f"{card.dev.name}: parado")
 
     def loop(self):
         cards = self.active()
         if not cards:
             self.looping = False
             return
-        dz = self.dz.get()
-        swap, ily, iry = bool(self.sw_swap.get()), bool(self.sw_ily.get()), bool(self.sw_iry.get())
-        ui = False
+        o = self.options
+        o.deadzone, o.swap_ab = self.dz.get(), bool(self.sw_swap.get())
+        o.invert_ly, o.invert_ry = bool(self.sw_ily.get()), bool(self.sw_iry.get())
         now = time.perf_counter()
-        if now - self._last_ui > 0.033:  # UI a ~30 Hz; leitura continua a ~1 kHz
-            self._last_ui, ui = now, True
+        ui = now - self._last_ui > UI_REFRESH_S  # UI a ~30 Hz; a leitura continua a ~1 kHz
+        if ui:
+            self._last_ui = now
         for card in cards:
-            c = card.conv
-            c.deadzone, c.swap_ab, c.invert_ly, c.invert_ry = dz, swap, ily, iry
             try:
-                s = c.poll()
-            except Exception as e:
-                self.stop_card(card, f"{card.dev[2]}: parado ({e})", lost=True)
+                report = card.conv.poll()
+            except DeviceLost as e:
+                self.stop_card(card, f"{card.dev.name}: parado ({e})", lost=True)
                 continue
-            if ui and s:
-                card.update_live(s)
+            except Exception as e:
+                self.stop_card(card, f"{card.dev.name}: parado ({e})", lost=True)
+                continue
+            if ui and report:
+                card.update_live(report)
         self.after(1, self.loop)
 
     def on_close(self):
@@ -529,22 +400,5 @@ class App(ctk.CTk):
             self._teardown(c)
         self._release_hidden(list(self.hidden_all))
         hires_timer(False)
+        debuglog.log("event closed")
         self.destroy()
-
-
-def run_gui():
-    boot = tk.Tk()
-    boot.withdraw()
-    try:
-        vg = load_vigem(ask=lambda m: messagebox.askyesno("SDL2XInput", m))
-    except SystemExit as e:
-        messagebox.showerror("SDL2XInput", str(e))
-        boot.destroy()
-        return
-    boot.destroy()
-    Converter.init_sdl()
-    App(vg).mainloop()
-
-
-if __name__ == "__main__":
-    run_gui()

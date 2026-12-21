@@ -1,0 +1,25 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  tests:
+    runs-on: windows-latest
+    env:
+      # Hosted runners have no desktop session, so the tests that open the window are skipped there.
+      # Unit tests and the headless CLI end-to-end tests still run. Run everything locally with `pytest`.
+      SDL2XINPUT_SKIP_GUI_TESTS: "1"
+      SDL_VIDEODRIVER: dummy
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - run: pip install -r requirements-dev.txt
+      - run: python -m compileall -q sdl2xinput launcher.py
+      - run: pytest -q

@@ -5,10 +5,11 @@ import os
 import re
 import subprocess
 import sys
-import tempfile
 import time
 import urllib.request
 from ctypes import wintypes
+
+from .config import data_dir
 
 NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 RELEASE_API = "https://api.github.com/repos/nefarius/HidHide/releases/latest"
@@ -161,7 +162,7 @@ def _wait_installed(seconds, progress, msg):
 
 def work_dir():
     """Pasta de trabalho com permissões normais (o mkdtemp do Python 3.12 cria pastas só para Administradores)."""
-    d = os.path.join(os.environ.get("LOCALAPPDATA", tempfile.gettempdir()), "SDL2XInput", "hidhide")
+    d = os.path.join(data_dir(), "hidhide")
     os.makedirs(d, exist_ok=True)
     return d
 
@@ -184,7 +185,7 @@ def _read_logs(d):
 def download_and_install(progress=lambda m: None):
     """Baixa o instalador oficial do HidHide, verifica a assinatura e instala (UAC).
     Tenta /passive (instala sozinho mostrando progresso); depois modo silencioso do Advanced Installer;
-    por fim o instalador normal. Grava um relatório em %LOCALAPPDATA%/SDL2XInput/hidhide."""
+    por fim o instalador normal. Grava um relatório na pasta de dados (hidhide/install-report.txt)."""
     global last_exit_code, last_log
     d = work_dir()
     report = []
